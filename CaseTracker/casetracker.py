@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 APP_DIR = Path(__file__).resolve().parent
 # When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
 STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"
@@ -87,7 +87,8 @@ OLD_STATUS_STAGE = {"received": "intake", "acquiring": "acquisition", "acquired"
 LEGAL_TYPES = ["Search Warrant", "Consent", "Subpoena", "Court Order", "Probation/Parole", "Exigent", "Other"]
 ACQ_TYPES = ["Full File System", "Physical", "Logical", "Advanced Logical", "Cloud / Account",
              "Chip-off / ISP / JTAG", "E01 Image", "Raw (dd) Image", "Targeted / Triage", "Live / RAM", "Other"]
-LOCK_STATES = ["Unknown", "Unlocked / Passcode known", "Locked - BFU", "Locked - AFU", "Not applicable"]
+LOCK_STATES = ["Unknown", "Unlocked / Passcode known", "Locked - BFU", "Locked - AFU", "Not applicable"]  # phones / tablets
+ENC_STATES = ["Unknown", "Not encrypted", "Encrypted – key known", "Encrypted – no key", "Partially encrypted"]
 
 DEFAULT_SETTINGS = {
     "examiner": "",
@@ -104,6 +105,11 @@ DEFAULT_SETTINGS = {
                     "SD / Memory Card", "Gaming Console", "Smartwatch / Wearable", "DVR / NVR", "Vehicle",
                     "Drone", "Cloud Account", "Optical Media", "Other"],
     "agencies": [],
+    # suggested when a device is marked encrypted (free text is always allowed)
+    "encryptionTypes": ["BitLocker", "FileVault 2", "VeraCrypt", "TrueCrypt", "LUKS", "APFS encrypted volume",
+                        "Self-encrypting drive (SED / OPAL)", "Hardware-encrypted USB (IronKey, Apricorn…)",
+                        "Trellix / McAfee Drive Encryption", "Symantec Endpoint Encryption", "Sophos SafeGuard",
+                        "Encrypted archive (7-Zip / ZIP / RAR)", "Android FBE / FDE", "Other"],
 }
 
 FIELD_LABELS = {
@@ -328,6 +334,13 @@ def milestone_text(dl, m):
     return txt
 
 
+def enc_text(d):
+    st = d.get("encryption") or ""
+    if not st or st == "Unknown":
+        return ""
+    return st + (f" ({d['encType']})" if d.get("encType") and st != "Not encrypted" else "")
+
+
 def diff_case(old, new):
     """Plain, milestone-level entries for the case log (no bench/priority/to-do chatter)."""
     msgs = []
@@ -345,12 +358,14 @@ def diff_case(old, new):
     od = {d["id"]: d for d in old.get("devices") or [] if "id" in d}
     nd = {d["id"]: d for d in new.get("devices") or [] if "id" in d}
     dev_fields = {"item": "Item #", "type": "Type", "makeModel": "Make/model", "serial": "Serial/IMEI",
-                  "owner": "Owner/source", "lockState": "Lock state", "acquisition": "Acquisition",
+                  "owner": "Owner/source", "lockState": "Lock state", "encryption": "Encryption",
+                  "encType": "Encryption type", "acquisition": "Acquisition",
                   "hash": "Hash", "storage": "Capacity"}
     for did, d in nd.items():
         dl = device_label(d)
         if did not in od:
             msgs.append(f"Device added: {dl}" + (f" (S/N {d['serial']})" if d.get("serial") else "")
+                        + (f" — {enc_text(d)}" if enc_text(d) else "")
                         + (" — not requested for exam" if d.get("notRequested") else ""))
             for m in d.get("milestones") or []:
                 msgs.append(milestone_text(dl, m))
@@ -364,7 +379,9 @@ def diff_case(old, new):
             msgs.append(f"{dl}: moved to {LABELS['stage'].get(dev_stage(d))}")
         if bool(o.get("notRequested")) != bool(d.get("notRequested")):
             msgs.append(f"{dl}: " + ("marked not requested" if d.get("notRequested") else "requested for exam"))
-        skip = {"acquisition", "hash"} if added else set()
+        if enc_text(o) != enc_text(d):
+            msgs.append(f"{dl}: encryption – {enc_text(o) or 'unknown'} → {enc_text(d) or 'unknown'}")
+        skip = ({"acquisition", "hash"} if added else set()) | {"encryption", "encType"}
         changed = [label for f, label in dev_fields.items() if f not in skip and (o.get(f) or "") != (d.get(f) or "")]
         if changed:
             msgs.append(f"{dl}: details edited ({', '.join(changed)})")
@@ -417,6 +434,10 @@ def render_summary(case, log):
         if ms:
             out += "<tr class='sub'><td></td><td colspan='7'>" + "<br>".join(
                 e((lambda x: x[:1].upper() + x[1:])(milestone_text("", m).lstrip(": ").strip())) for m in ms) + "</td></tr>"
+        enc = " – ".join(x for x in (d.get("encryption") if d.get("encryption") not in (None, "", "Unknown") else "", d.get("encType")) if x)
+        lock = d.get("lockState") if d.get("lockState") not in (None, "", "Unknown", "Not applicable") else ""
+        if enc or lock:
+            out += "<tr class='sub'><td></td><td colspan='7'>" + e("; ".join(x for x in (("Encryption: " + enc) if enc else "", ("Lock state: " + lock) if lock else "") if x)) + "</td></tr>"
         if d.get("notes"):
             out += f"<tr class='sub'><td></td><td colspan='7'>{e(d.get('notes'))}</td></tr>"
         return out
@@ -596,7 +617,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["meta"] and method == "GET":
             return self._send(200, {"app": APP_NAME, "version": VERSION, "stages": STAGES, "priorities": PRIORITIES,
                                     "legalTypes": LEGAL_TYPES,
-                                    "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "dataDir": str(DATA),
+                                    "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "encStates": ENC_STATES, "dataDir": str(DATA),
                                     "desktop": CONFIG_FILE is not None})
         if p == ["settings"]:
             if method == "GET":

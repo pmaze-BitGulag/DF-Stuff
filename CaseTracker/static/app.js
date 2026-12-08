@@ -101,6 +101,9 @@ const STAGE_NEXT = {
 const devName = (d) => (d.item ? 'Item ' + d.item : d.type || 'Device');
 const devDesc = (d) => [d.item ? d.type : '', d.makeModel].filter(Boolean).join(' · ');
 const devPrio = (c, d) => d.priority || c.priority;
+const isMobile = (type) => !type || /phone|mobile|cell|tablet|ipad|watch|wear/i.test(type);
+const isEncrypted = (e) => /^(encrypted|partially)/i.test(e || '');
+const encText = (d) => (isEncrypted(d.encryption) || d.encryption === 'Not encrypted' ? [d.encryption, isEncrypted(d.encryption) ? d.encType : ''].filter(Boolean).join(' — ') : '');
 const devStage = (d) => (d.stage === 'released' || STAGE_NEXT[d.stage] ? d.stage : 'intake');
 const devReleased = (d) => devStage(d) === 'released';
 const devActive = (d) => !d.notRequested && !devReleased(d);
@@ -249,8 +252,9 @@ function deviceIcon(type) {
   if (/tablet|ipad/.test(t)) return 'tablet';
   if (/laptop|macbook|notebook/.test(t)) return 'laptop';
   if (/desktop|tower|computer|server/.test(t)) return 'desktop';
-  if (/usb|flash|thumb|sd|memory card/.test(t)) return 'usb';
-  if (/hdd|ssd|drive|disk/.test(t)) return 'drive';
+  if (/hdd|ssd|hard drive|disk/.test(t)) return 'drive';
+  if (/usb|flash|thumb|\bsd\b|memory card/.test(t)) return 'usb';
+  if (/drive/.test(t)) return 'drive';
   if (/cloud|account/.test(t)) return 'cloud';
   if (/watch|wear/.test(t)) return 'watch';
   if (/game|console|xbox|playstation|switch/.test(t)) return 'game';
@@ -287,7 +291,7 @@ function datalists() {
   const dl = (id, arr) => `<datalist id="${id}">${(arr || []).map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
   const allTags = [...new Set(S.cases.concat(S.archive).flatMap((c) => c.tags || []))];
   const allAgencies = [...new Set([...(st.agencies || []), ...S.cases.concat(S.archive).map((c) => c.agency).filter(Boolean)])];
-  return dl('dl-tools', st.tools) + dl('dl-devtypes', st.deviceTypes) + dl('dl-agencies', allAgencies) + dl('dl-tags', allTags);
+  return dl('dl-tools', st.tools) + dl('dl-enc', st.encryptionTypes) + dl('dl-devtypes', st.deviceTypes) + dl('dl-agencies', allAgencies) + dl('dl-tags', allTags);
 }
 
 // ============================================================================ routing
@@ -594,7 +598,7 @@ function caseMatches(c, q) {
   if (!q) return true;
   const hay = [c.title, c.localCaseNo, c.agencyCaseNo, c.labRequestNo, c.agency, c.caseAgent, c.offense, c.authorityRef, c.notes, c.disposition,
     ...(c.tags || []), ...(c.tools || []),
-    ...(c.devices || []).flatMap((d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, d.notes, ...(d.tools || []), ...devTasks(d).map((t) => t.text)]),
+    ...(c.devices || []).flatMap((d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, d.notes, d.encType, ...(d.tools || []), ...devTasks(d).map((t) => t.text)]),
     ...(c.tasks || []).map((t) => t.text)].join(' ').toLowerCase();
   return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
 }
@@ -664,6 +668,7 @@ function viewSettings() {
     <div class="grid2">
       <div class="card">${ta('tools', 'Forensic tools', 'Suggested when logging tools on a case or device.')}</div>
       <div class="card">${ta('deviceTypes', 'Device types', 'Suggested when adding devices.')}</div>
+      <div class="card">${ta('encryptionTypes', 'Encryption types', 'Suggested when a device is marked encrypted (BitLocker, VeraCrypt…). You can always type something else.')}</div>
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
@@ -847,7 +852,7 @@ function devRow(c, d, ro) {
     <div class="dv-row" data-action="dev-expand" data-dev="${d.id}">
       ${act ? `<button class="dv-bench ${d.bench ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-bench" data-dev="${d.id}"`} title="${d.bench ? 'On my bench — click to take off' : 'Put on my bench (working on it now)'}">⚡</button>` : '<span></span>'}
       <span class="dv-ico">${icon(deviceIcon(d.type))}</span>
-      <div class="dv-id"><b>${esc(devName(d))}</b><span>${esc(devDesc(d) || d.type || '')}</span></div>
+      <div class="dv-id"><b>${esc(devName(d))}${isEncrypted(d.encryption) ? ` <span class="enc-ic" title="${esc(encText(d))}">🔒</span>` : ''}</b><span>${esc(devDesc(d) || d.type || '')}</span></div>
       <div class="dv-stage">${devPipe(d)}${devStPill(d)}</div>
       <div class="dv-next">${mid}</div>
       <div class="dv-due">${dd !== null && act ? `<span class="pill ${dueClass(dd, 3)}">Due ${dd < 0 ? `${-dd}d ago` : rel(dd)}</span>` : ''}</div>
@@ -863,7 +868,7 @@ function devBody(c, d, ro) {
   const ot = sortTasks(devOpenTasks(d));
   const doneT = devTasks(d).filter((t) => t.done).map((t) => ({ ...t, _dev: d.id })).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
   const ms = (d.milestones || []).slice().reverse();
-  const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', d.lockState], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
+  const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', isMobile(d.type) && d.lockState !== 'Unknown' ? d.lockState : ''], ['Encryption', encText(d)], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
     .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Hash' || k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
   return `<div class="dv-body">
     <div class="dv-tasks">
@@ -1029,7 +1034,9 @@ function deviceModal(devId, carry) {
       <div class="field"><label>Serial / IMEI</label><input class="input mono" name="serial" value="${v('serial')}" ${dis}></div>
       <div class="field"><label>Owner / source</label><input class="input" name="owner" value="${v('owner')}" ${dis} placeholder="Suspect, victim, location…"></div>
       <div class="field"><label>Capacity</label><input class="input" name="storage" value="${v('storage')}" ${dis} placeholder="256 GB"></div>
-      <div class="field"><label>Lock state</label>${sel('lockState', S.meta.lockStates, d.lockState)}</div>
+      <div class="field" data-lockfield ${d.type && !isMobile(d.type) ? 'hidden' : ''}><label>Lock state <span class="faint" style="text-transform:none;letter-spacing:0">(phone / tablet)</span></label>${sel('lockState', S.meta.lockStates, d.lockState)}</div>
+      <div class="field"><label>Encryption <span class="faint" style="text-transform:none;letter-spacing:0">(key = password / recovery key)</span></label>${sel('encryption', S.meta.encStates, d.encryption || 'Unknown')}</div>
+      <div class="field" data-encfield ${isEncrypted(d.encryption) ? '' : 'hidden'}><label>Encryption type / software</label><input class="input" name="encType" value="${v('encType')}" list="dl-enc" ${dis} placeholder="BitLocker, VeraCrypt, FileVault…"></div>
       <div class="field"><label>Priority</label>${sel('priority', [{ key: '', label: `Same as case (${prioLabel(c.priority)})` }].concat(S.meta.priorities), d.priority || '')}</div>
       <div class="field"><label>Device due date</label><input class="input" type="date" name="due" value="${v('due')}" ${dis}></div>
       ${devId ? `<div class="field"><label>Acquisition type</label>${sel('acquisition', [''].concat(S.meta.acqTypes), d.acquisition)}</div>
@@ -1048,6 +1055,8 @@ function deviceModal(devId, carry) {
       const data = Object.fromEntries(fd.entries());
       const requested = !!data.requested; delete data.requested;
       const nd = { ...d, ...data, tools: S.modal.state.tools };
+      if (!isEncrypted(nd.encryption)) nd.encType = '';
+      if (!devId && !isMobile(nd.type) && nd.lockState === 'Unknown') nd.lockState = 'Not applicable';
       if (!devId) nd.notRequested = !requested;
       const devices = clone(c.devices || []);
       const i = devices.findIndex((x) => x.id === nd.id);
@@ -1312,6 +1321,16 @@ function commitDevField(el) {
   if (el.type === 'date' && v && (Number(v.slice(0, 4)) < 1990 || Number(v.slice(0, 4)) > 2100)) return;
   if ((d[el.dataset.devfield] || '') !== v) saveDevice(c, d.id, { [el.dataset.devfield]: v });
 }
+// device dialog: lock state only for phones/tablets; encryption type only when encrypted
+document.addEventListener('input', (e) => {
+  const el = e.target; if (!el.closest || !el.closest('#modalRoot')) return;
+  if (el.name === 'type') { const f = $('#modalRoot [data-lockfield]'); if (f) f.hidden = !isMobile(el.value); }
+});
+document.addEventListener('change', (e) => {
+  const el = e.target; if (!el.closest || !el.closest('#modalRoot')) return;
+  if (el.name === 'encryption') { const f = $('#modalRoot [data-encfield]'); if (f) { f.hidden = !isEncrypted(el.value); if (!f.hidden) f.querySelector('input').focus(); } }
+  if (el.name === 'type') { const f = $('#modalRoot [data-lockfield]'); if (f) f.hidden = !isMobile(el.value); }
+});
 document.addEventListener('focusout', (e) => { if (e.target.type === 'date') { if (e.target.dataset.devfield) commitDevField(e.target); else commitField(e.target); } });
 document.addEventListener('input', (e) => { if (e.target.dataset && e.target.dataset.devq !== undefined) { S.devQ = e.target.value; render(); } });
 document.addEventListener('change', (e) => {

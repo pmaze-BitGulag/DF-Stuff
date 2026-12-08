@@ -876,3 +876,9 @@ body.sph-lock { overflow: hidden; }
 .dc-ok svg { width: 13px; height: 13px; }
 .dcard:hover .dc-ok { opacity: 1; }
 .dc-ok:hover { border-color: var(--ok); color: var(--ok); }
+
+[hidden] { display: none !important; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; }
+.kv > span:nth-child(odd) { color: var(--muted); white-space: nowrap; }
+.kv > span:nth-child(even) { overflow-wrap: anywhere; }
+.enc-ic { font-size: 11px; vertical-align: 1px; }
