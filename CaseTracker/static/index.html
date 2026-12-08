@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DF Case Tracker</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236b8cff'/><text x='16' y='21' font-size='13' font-family='Arial' font-weight='bold' text-anchor='middle' fill='white'>DF</text></svg>">
+  <link rel="stylesheet" href="styles.css">
+  <script>if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');</script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">DF</div>
+        <div><div class="brand-name">Case Tracker</div><div class="brand-sub" id="brandSub">Digital Forensics</div></div>
+      </div>
+      <button class="btn primary" style="justify-content:center;margin-bottom:12px" data-action="new-case">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        New Case <span class="kbd" style="color:#fff;border-color:rgba(255,255,255,.35);background:none">N</span>
+      </button>
+      <nav id="nav"></nav>
+      <div class="spacer"></div>
+      <div class="sidebar-foot">
+        <button class="nav-item" data-action="toggle-theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <span id="themeLabel">Light mode</span>
+        </button>
+        <button class="nav-item" data-action="open-data-folder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          Open data folder
+        </button>
+        <div class="faint" style="padding:0 12px" id="versionLabel"></div>
+      </div>
+    </aside>
+    <main class="main" id="main">
+      <div class="topbar">
+        <div class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="globalSearch" placeholder="Search cases, case #s, agents, serials, tags…" autocomplete="off">
+          <span class="kbd">/</span>
+          <div class="search-results" id="searchResults" hidden></div>
+        </div>
+        <div class="date" id="todayLabel"></div>
+      </div>
+      <div class="page" id="page"></div>
+    </main>
+  </div>
+  <div class="toasts" id="toasts"></div>
+  <div id="modalRoot"></div>
+  <script src="app.js"></script>
+</body>
+</html>

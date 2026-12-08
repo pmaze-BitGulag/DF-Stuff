@@ -1,0 +1,3 @@
+# Case data stays on your machine — never commit it.
+data/
+__pycache__/
