@@ -294,7 +294,7 @@ input[type="date"].input { color-scheme: dark; }
 .bcard.dragging { opacity: 0.4; }
 .bcard .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
 .bcard .t { font-weight: 600; margin-bottom: 4px; padding-right: 18px; }
-.bcard .nums { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.bcard .nums { font-size: 11.5px; color: var(--muted); line-height: 1.4; margin-top: 3px; }
 .bcard .foot { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; align-items: center; }
 .bcard .pin { position: absolute; top: 10px; right: 10px; color: var(--accent); }
 .progress { height: 4px; background: var(--border); border-radius: 4px; overflow: hidden; margin-top: 9px; }
@@ -632,3 +632,20 @@ input[type="date"].input { color-scheme: dark; }
 .bc-ring { display: flex; flex-direction: column; align-items: center; flex: none; }
 .bc-ring small { font: 700 9px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-top: -2px; }
 .bc-ring small.bad { color: var(--bad); }
+
+/* ---- case number leads, name follows ---- */
+.clabel { display: inline-flex; align-items: baseline; gap: 9px; flex-wrap: wrap; min-width: 0; }
+.cno { font: 700 1.02em var(--mono); color: var(--text); letter-spacing: 0.02em; white-space: nowrap; }
+.cname { font-weight: 500; color: var(--muted); min-width: 0; }
+.clabel.sm { gap: 7px; }
+.clabel.sm .cno { font-size: 12.5px; }
+.clabel.sm .cname { font-size: 12.5px; }
+.bc-no { font: 700 15px var(--mono) !important; letter-spacing: 0.02em; color: var(--text); }
+.bc-name { color: var(--muted); font-size: 12.5px; margin-top: 2px; line-height: 1.3; }
+.hero-id { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hero-no { font: 800 34px/1.1 var(--mono); letter-spacing: 0.03em; color: var(--text);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 55%, transparent); }
+.case-hero .hero-id .title-input { font-size: 17px !important; font-weight: 500; color: var(--muted); }
+.case-hero .hero-id .title-input:focus { color: var(--text); }
+:root.light .hero-no { text-shadow: none; }
+.search-results { background: color-mix(in srgb, var(--bg) 94%, var(--accent)) !important; backdrop-filter: blur(14px); box-shadow: 0 18px 50px rgba(0,0,0,.55); }

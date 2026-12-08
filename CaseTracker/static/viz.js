@@ -252,7 +252,7 @@ const Radar = {
       canvas.style.cursor = best ? 'pointer' : 'default';
       if (best) {
         const nd = best.nd;
-        tip.innerHTML = `<div class="row" style="gap:10px">${sigil(best.c, 30)}<div><b>${esc(caseTitle(best.c))}</b><div class="muted mono" style="font-size:11.5px">${esc([best.c.localCaseNo, best.c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div></div>
+        tip.innerHTML = `<div class="row" style="gap:10px">${sigil(best.c, 30)}<div><b>${caseLabel(best.c)}</b><div class="muted" style="font-size:11.5px">${caseSub(best.c)}</div></div></div>
           <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(best.c.priority)}<span class="pill">${esc(stageLabel(best.c.stage))}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
           ${nextTask(best.c) ? `<div style="margin-top:8px;font-size:12.5px"><span class="muted">Next:</span> ${esc(nextTask(best.c).text)}</div>` : ''}`;
         tip.style.display = 'block';
@@ -299,6 +299,7 @@ const Radar = {
     // sectors + stage labels
     const stages = S.meta.stages, sw = 6.283 / stages.length, START = -Math.PI / 2;
     ctx.font = '700 10.5px ui-monospace, Menlo, Consolas, monospace';
+    const stageBoxes = [];
     stages.forEach((s, i) => {
       const a = START + sw * i;
       ctx.strokeStyle = grid + '.16)'; ctx.lineWidth = 1;
@@ -309,6 +310,9 @@ const Radar = {
       const up = Math.sin(am) < -0.2 ? -12 : Math.sin(am) > 0.2 ? 4 : -4;
       ctx.font = '700 10.5px ui-monospace, Menlo, Consolas, monospace';
       ctx.fillStyle = n ? text : muted; ctx.fillText(s.label.toUpperCase(), lx, ly + up);
+      { const w = ctx.measureText(s.label.toUpperCase()).width, al = ctx.textAlign;
+        const x0 = al === 'center' ? lx - w / 2 : al === 'left' ? lx : lx - w;
+        stageBoxes.push({ x0: x0 - 6, x1: x0 + w + 6, y0: ly + up - 14, y1: ly + up + 22 }); }
       ctx.font = '700 15px ui-monospace, Menlo, Consolas, monospace';
       ctx.fillStyle = n ? acc : muted; ctx.fillText(String(n), lx, ly + up + 17);
     });
@@ -378,15 +382,24 @@ const Radar = {
     for (const side of [1, -1]) {
       const list = labeled.filter((n) => (n.px >= cx ? 1 : -1) === side).sort((a, b) => a.py - b.py);
       let lastY = -1e9;
-      const placed = list.map((n) => { const y = Math.max(n.py, lastY + 19); lastY = y; return { n, y }; });
+      const placed = list.map((n) => {
+        let y = Math.max(n.py, lastY + 19);
+        // keep clear of the stage headings around the rim
+        const lx = n.px + side * (n.size + 10), x0 = side > 0 ? lx - 4 : lx - 260, x1 = side > 0 ? lx + 260 : lx + 4;
+        for (const b of stageBoxes) if (x1 > b.x0 && x0 < b.x1 && y + 9 > b.y0 && y - 9 < b.y1) y = b.y1 + 10;
+        lastY = y; return { n, y };
+      });
       // if the stack ran off the bottom, shift it up
       const over = placed.length ? placed[placed.length - 1].y - (H - 12) : 0;
       if (over > 0) placed.forEach((p) => { p.y -= over; });
       for (const { n, y } of placed) {
         const hov = this.hover === n;
-        const s = caseTitle(n.c); const lab = s.length > 26 ? s.slice(0, 25) + '…' : s;
-        ctx.font = `${hov ? 700 : 600} 11.5px -apple-system, "Segoe UI", Inter, sans-serif`;
-        const tw = ctx.measureText(lab).width;
+        const no = leadNo(n.c), nm0 = caseName(n.c);
+        const nm = nm0.length > 18 ? nm0.slice(0, 17) + '…' : nm0;
+        const fNo = '700 11.5px ui-monospace, Menlo, Consolas, monospace', fNm = `${hov ? 600 : 500} 11px -apple-system, "Segoe UI", Inter, sans-serif`;
+        ctx.font = fNo; const wNo = no ? ctx.measureText(no).width : 0;
+        ctx.font = fNm; const wNm = nm ? ctx.measureText(nm).width : 0;
+        const gap = no && nm ? 7 : 0, tw = wNo + gap + wNm;
         // put the label clear of the cluster: at least past the overdue core
         const minOff = Math.abs(n.px - cx) < R * 0.3 ? R * 0.3 - Math.abs(n.px - cx) : 0;
         const lx = n.px + side * (n.size + 10 + minOff);
@@ -399,9 +412,10 @@ const Radar = {
         const bx = side > 0 ? lx - 4 : lx - tw - 4;
         ctx.fillRect(bx, y - 9, tw + 8, 18);
         ctx.fillStyle = col; ctx.fillRect(side > 0 ? bx : bx + tw + 6, y - 9, 2, 18);
-        ctx.fillStyle = text; ctx.textAlign = side > 0 ? 'left' : 'right';
-        ctx.fillText(lab, lx, y + 4);
+        const x0 = side > 0 ? lx : lx - tw;
         ctx.textAlign = 'left';
+        if (no) { ctx.font = fNo; ctx.fillStyle = text; ctx.fillText(no, x0, y + 4); }
+        if (nm) { ctx.font = fNm; ctx.fillStyle = muted; ctx.fillText(nm, x0 + wNo + gap, y + 4); }
       }
     }
   },
@@ -440,7 +454,7 @@ function runway(cases, opts = {}) {
     for (const t of openTasks(c)) mk(t.due, 'task', 'Task: ' + t.text + ' — ' + fmtDate(t.due));
     const l = x(Math.min(startD, end)), r = x(end) + 100 / span;
     return `<div class="rw-lane" data-action="open-case" data-id="${c.id}">
-      <div class="rw-name">${sigil(c, 22)}<span>${esc(caseTitle(c))}</span></div>
+      <div class="rw-name">${sigil(c, 22)}${caseLabel(c)}</div>
       <div class="rw-track">
         <div class="rw-bar ${over ? 'over' : ''}" style="left:${l}%;width:${Math.max(1.5, r - l)}%;--c:${col};--h:${caseHue(c)}">
           <div class="rw-prog" style="width:${prog * 100}%"></div></div>

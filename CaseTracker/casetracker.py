@@ -91,6 +91,7 @@ LOCK_STATES = ["Unknown", "Unlocked / Passcode known", "Locked - BFU", "Locked -
 
 DEFAULT_SETTINGS = {
     "examiner": "",
+    "leadNumber": "local",   # which case number leads everywhere: "local" or "agency"
     "unit": "",
     "tools": [
         "Cellebrite UFED", "Cellebrite Physical Analyzer", "Cellebrite Inseyets", "Cellebrite Premium",
@@ -559,6 +560,8 @@ class Handler(BaseHTTPRequestHandler):
                 s = load_settings()
                 for k in DEFAULT_SETTINGS:
                     if k in body:
+                        if k == "leadNumber" and body[k] not in ("local", "agency"):
+                            continue
                         s[k] = body[k]
                 write_json(SETTINGS_FILE, s)
                 return self._send(200, s)

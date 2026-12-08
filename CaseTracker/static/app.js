@@ -71,6 +71,22 @@ const stageIdx = (k) => S.meta.stages.findIndex((s) => s.key === k);
 const prioLabel = (k) => (S.meta.priorities.find((p) => p.key === k) || {}).label || k;
 const devStatusLabel = (k) => (S.meta.deviceStatuses.find((p) => p.key === k) || {}).label || k || 'Received';
 const caseTitle = (c) => c.title || c.localCaseNo || c.agencyCaseNo || 'Untitled case';
+// Case numbers lead everywhere (examiners track by number); the name/description follows.
+const leadNo = (c) => (S.settings && S.settings.leadNumber === 'agency' ? (c.agencyCaseNo || c.localCaseNo) : (c.localCaseNo || c.agencyCaseNo)) || '';
+const caseName = (c) => c.title || c.offense || (leadNo(c) ? '' : 'Untitled case');
+const caseText = (c) => [leadNo(c), caseName(c)].filter(Boolean).join(' · ');
+function caseLabel(c, cls = '') {
+  const n = leadNo(c), t = caseName(c);
+  return `<span class="clabel ${cls}">${n ? `<span class="cno">${esc(n)}</span>` : ''}${t ? `<span class="cname">${esc(t)}</span>` : ''}</span>`;
+}
+/** Secondary line: the other case number, agency and agent. */
+function caseSub(c) {
+  const lead = leadNo(c), bits = [];
+  if (c.agency || (c.agencyCaseNo && c.agencyCaseNo !== lead)) bits.push(`${esc(c.agency || 'Agency')}${c.agencyCaseNo && c.agencyCaseNo !== lead ? ` <span class="mono">${esc(c.agencyCaseNo)}</span>` : ''}`);
+  if (c.localCaseNo && c.localCaseNo !== lead) bits.push(`Local <span class="mono">${esc(c.localCaseNo)}</span>`);
+  if (c.caseAgent) bits.push(esc(c.caseAgent));
+  return bits.join('<span class="faint"> · </span>');
+}
 const openTasks = (c) => (c.tasks || []).filter((t) => !t.done);
 const allTools = (c) => [...new Set([...(c.tools || []), ...(c.devices || []).flatMap((d) => d.tools || [])])].sort();
 const isArchived = (c) => c && c._where === 'archive';
@@ -348,7 +364,7 @@ function nextActionCard(x) {
   return `<div class="card hud next-card" style="--hc:${heat(d)}">
     <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(d)}">${t.flag ? '⚑ ' : ''}${dueText(d)}</span></div>
     <div class="na-text">${esc(t.text)}</div>
-    <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${esc(caseTitle(c))}</b><div class="muted mono" style="font-size:11.5px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div>${prioPill(c.priority)}</div>
+    <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${prioPill(c.priority)}</div>
     <div class="row" style="margin-top:14px;gap:8px">
       <button class="btn primary" data-action="complete-task" data-case="${c.id}" data-task="${t.id}">${icon('check')}Done</button>
       <button class="btn" data-action="open-case" data-id="${c.id}">Open case</button>
@@ -365,7 +381,7 @@ function missionQueue(list) {
       <span class="mq-n">${i + 2}</span>
       <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-task="${t.id}" title="Mark done">
       <div class="mq-txt"><div>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</div>
-        <div class="mq-case" data-action="open-case" data-id="${c.id}">${sigil(c, 14)}${esc(caseTitle(c))}</div></div>
+        <div class="mq-case" data-action="open-case" data-id="${c.id}">${sigil(c, 14)}${caseLabel(c, 'sm')}</div></div>
       <span class="mq-due">${dueText(d)}</span>
     </div>`).join('') : '<div class="empty" style="padding:16px">Nothing else queued.</div>'}
     ${list.length > 9 ? `<div style="text-align:center;margin-top:8px"><button class="btn sm ghost" data-action="toggle-all-tasks">${S.showAllTasks ? 'Show fewer' : `Show all ${list.length}`}</button></div>` : ''}`;
@@ -391,8 +407,8 @@ function focusItem(c, u, i) {
     <span class="prio-bar" style="background:var(--p-${c.priority});box-shadow:0 0 10px var(--p-${c.priority})"></span>
     <div class="rank-sig">${sigil(c, 38)}<span class="rank-n">${i + 1}</span></div>
     <div style="min-width:0">
-      <div class="t">${esc(caseTitle(c))} ${prioPill(c.priority)}</div>
-      <div class="meta">${caseNums(c) || '<span class="faint">No case numbers yet</span>'}</div>
+      <div class="t">${caseLabel(c)} ${prioPill(c.priority)}</div>
+      <div class="meta">${caseSub(c) || '<span class="faint">No agency / agent yet</span>'}</div>
       ${u.why.length ? `<div class="why">${whyPills(u.why)}</div>` : ''}
       ${nt ? `<div class="next"><b>Next:</b> ${nt.flag ? '<span class="flag">⚑</span> ' : ''}${esc(nt.text)}${nt.due ? ` <span class="muted">· ${rel(daysUntil(nt.due))}</span>` : ''}</div>` : ''}
     </div>
@@ -407,7 +423,7 @@ function taskRow(t, c, showCase, readonly) {
     <div class="txt"><span>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</span>
       ${d !== null && !t.done ? ` <span class="pill ${dueClass(d, 3)}" style="margin-left:4px">${d < 0 ? `${-d}d overdue` : 'Due ' + rel(d)}</span>` : ''}
       ${t.done && t.completedAt ? ` <span class="faint" style="font-size:12px">done ${fmtDate(t.completedAt.slice(0, 10))}</span>` : ''}
-      ${showCase ? `<div class="case" data-action="open-case" data-id="${c.id}">${esc(caseTitle(c))}${c.localCaseNo ? ' · ' + esc(c.localCaseNo) : ''}</div>` : ''}
+      ${showCase ? `<div class="case" data-action="open-case" data-id="${c.id}">${caseLabel(c, 'sm')}</div>` : ''}
     </div>
     ${readonly ? '' : `<div class="acts">
       <button class="btn icon ghost sm" title="Flag as important" data-action="flag-task" data-case="${c.id}" data-task="${t.id}">${icon('flag')}</button>
@@ -437,8 +453,9 @@ function boardCard(c, u) {
   return `<div class="bcard" draggable="true" data-id="${c.id}" data-action="open-case" style="--h:${caseHue(c)}">
     <span class="bar" style="background:var(--p-${c.priority});box-shadow:0 0 10px var(--p-${c.priority})"></span>
     <div class="bc-top">${sigil(c, 34)}<div style="min-width:0;flex:1">
-      <div class="t">${c.pinned ? '📌 ' : ''}${esc(caseTitle(c))}</div>
-      <div class="nums">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · ')) || '&nbsp;'}</div></div>
+      <div class="t bc-no">${c.pinned ? '📌 ' : ''}${esc(leadNo(c) || caseName(c))}</div>
+      <div class="bc-name">${leadNo(c) ? esc(caseName(c)) : ''}</div>
+      <div class="nums">${caseSub(c)}</div></div>
       ${nd ? `<div class="bc-ring" title="${esc(nd.kind)} ${dueText(nd.d)}">${ringGauge(nd.d, win, heat(nd.d), 40)}<small class="${nd.d <= 0 ? 'bad' : ''}">${nd.d < 0 ? 'over' : nd.d === 0 ? 'today' : nd.d === 1 ? 'day' : 'days'}</small></div>` : ''}</div>
     <div class="foot">${prioPill(c.priority)}
       ${c.onHold ? '<span class="pill warn">⏸ Hold</span>' : ''}
@@ -463,7 +480,7 @@ function wireBoard() {
       const c = S.cases.find((x) => x.id === id);
       if (c && c.stage !== col.dataset.stage) {
         await saveCase(id, { stage: col.dataset.stage });
-        toast(`${caseTitle(c)} → ${stageLabel(col.dataset.stage)}`);
+        toast(`${caseText(c)} → ${stageLabel(col.dataset.stage)}`);
       }
     });
   });
@@ -486,7 +503,7 @@ function viewCases() {
   let rows = S.cases.filter((c) => caseMatches(c, L.q) && (!L.prio || c.priority === L.prio) && (!L.stage || c.stage === L.stage))
     .map((c) => ({ c, u: urgency(c) }));
   const key = {
-    score: (r) => -r.u.score, title: (r) => caseTitle(r.c).toLowerCase(), prio: (r) => PRIO_ORDER[r.c.priority],
+    score: (r) => -r.u.score, title: (r) => caseText(r.c).toLowerCase(), prio: (r) => PRIO_ORDER[r.c.priority],
     stage: (r) => stageIdx(r.c.stage), due: (r) => r.c.dueDate || '9999', agency: (r) => (r.c.agency || '').toLowerCase(),
     updated: (r) => -(new Date(r.c.updated).getTime() || 0), received: (r) => r.c.receivedDate || '',
   }[L.sort] || ((r) => -r.u.score);
@@ -507,7 +524,7 @@ function viewCases() {
       const dd = daysUntil(c.dueDate); const tt = (c.tasks || []).length; const td = tt - openTasks(c).length;
       return `<tr data-action="open-case" data-id="${c.id}">
         <td class="muted">${L.sort === 'score' && L.dir === 1 ? i + 1 : ''}${c.pinned ? ' 📌' : ''}</td>
-        <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div></div></td>
+        <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${caseLabel(c)}</div><div class="muted" style="font-size:12px">${caseSub(c)}</div></div></div></td>
         <td>${prioPill(c.priority)}</td>
         <td>${esc(stageLabel(c.stage))}${c.onHold ? ' <span class="pill warn">Hold</span>' : ''}</td>
         <td>${esc(c.agency)}<div class="muted" style="font-size:12px">${esc(c.caseAgent)}</div></td>
@@ -528,7 +545,7 @@ function viewArchive() {
     <div class="card" style="padding:4px 6px"><table class="table"><thead><tr><th>Closed</th><th>Case</th><th>Agency</th><th>Offense</th><th>Devices</th><th>Disposition</th></tr></thead><tbody>
     ${rows.map((c) => `<tr data-action="open-archived" data-id="${c.id}">
       <td class="muted">${fmtDate((c.archivedAt || '').slice(0, 10), true)}</td>
-      <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div></div></td>
+      <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${caseLabel(c)}</div><div class="muted" style="font-size:12px">${caseSub(c)}</div></div></div></td>
       <td>${esc(c.agency)}<div class="muted" style="font-size:12px">${esc(c.caseAgent)}</div></td>
       <td>${esc(c.offense)}</td><td>${(c.devices || []).length}</td>
       <td class="muted" style="max-width:280px">${esc(c.disposition)}</td></tr>`).join('') || `<tr><td colspan="6" class="empty">${S.archive.length ? 'No matches.' : 'Closed cases will show up here.'}</td></tr>`}
@@ -557,6 +574,9 @@ function viewSettings() {
         ${S.meta.desktop ? `<button class="btn sm" data-action="change-data-folder">Change…</button>` : ''}</div>
       <div class="muted" style="margin-top:8px">Back this folder up. ${S.meta.desktop ? 'You can move it to an encrypted drive or a backed-up network share with <b>Change…</b>.' : 'To keep it somewhere else, set the <span class="mono">CASETRACKER_DATA</span> environment variable.'}
         Avoid cloud-synced folders (OneDrive, Dropbox) for case data unless your agency approves it.</div>
+      <div class="row" style="margin-top:12px;gap:10px"><span class="muted">Lead with</span>
+        <div class="seg"><button class="${S.settings.leadNumber !== 'agency' ? 'on' : ''}" data-action="lead-number" data-val="local">Local case #</button><button class="${S.settings.leadNumber === 'agency' ? 'on' : ''}" data-action="lead-number" data-val="agency">Agency case #</button></div>
+        <span class="faint">The number shown first on every card, list and the radar.</span></div>
       <div class="row" style="margin-top:12px;gap:10px"><span class="muted">Animations</span>
         <div class="seg"><button class="${localStorage.getItem('motion') !== 'off' ? 'on' : ''}" data-action="motion" data-val="on">On</button><button class="${localStorage.getItem('motion') === 'off' ? 'on' : ''}" data-action="motion" data-val="off">Off</button></div>
         <span class="faint" style="font-size:12px">Radar sweep, background network, glowing effects. Also off automatically if Windows "Animation effects" is off.</span></div>
@@ -594,10 +614,12 @@ function viewCase() {
     <div class="top">
       <div style="flex:1;min-width:300px">
         <a href="${ro ? '#/archive' : '#/cases'}" class="muted" style="font-size:12.5px;display:inline-flex;align-items:center;gap:3px">${icon('back').replace('<svg', '<svg width="14" height="14"')}${ro ? 'Archive' : 'All cases'}</a>
-        <div class="hero-title">${sigil(c, 64, 'hero-sigil')}<input class="title-input" value="${esc(c.title)}" placeholder="Case title (e.g. Doe – Child Exploitation)" data-field="title" data-fk="f-title" ${dis}></div>
+        <div class="hero-title">${sigil(c, 64, 'hero-sigil')}<div class="hero-id">
+          ${leadNo(c) ? `<div class="hero-no">${esc(leadNo(c))}</div>` : ''}
+          <input class="title-input" value="${esc(c.title)}" placeholder="Case name / description" data-field="title" data-fk="f-title" ${dis}></div></div>
         <div class="nums">
-          ${c.localCaseNo ? `<span class="tag"><b>Local</b><span class="mono">${esc(c.localCaseNo)}</span></span>` : ''}
-          ${c.agencyCaseNo ? `<span class="tag"><b>${esc(c.agency || 'Agency')}</b><span class="mono">${esc(c.agencyCaseNo)}</span></span>` : ''}
+          ${c.localCaseNo && leadNo(c) !== c.localCaseNo ? `<span class="tag"><b>Local</b><span class="mono">${esc(c.localCaseNo)}</span></span>` : ''}
+          ${c.agencyCaseNo && leadNo(c) !== c.agencyCaseNo ? `<span class="tag"><b>${esc(c.agency || 'Agency')}</b><span class="mono">${esc(c.agencyCaseNo)}</span></span>` : (c.agency ? `<span class="tag"><b>Agency</b>${esc(c.agency)}</span>` : '')}
           ${c.labRequestNo ? `<span class="tag"><b>Lab req</b><span class="mono">${esc(c.labRequestNo)}</span></span>` : ''}
           ${c.offense ? `<span class="tag">${esc(c.offense)}</span>` : ''}
         </div>
@@ -804,11 +826,11 @@ function newCaseModal() {
   openModal({
     title: 'New Case',
     body: `<div class="grid2">
-      <div class="field span2"><label>Case title</label><input class="input" name="title" autofocus placeholder="e.g. Doe – Child Exploitation  (short label you'll recognize)"></div>
-      <div class="field"><label>Local case #</label><input class="input" name="localCaseNo"></div>
-      <div class="field"><label>Offense / case type</label><input class="input" name="offense"></div>
+      <div class="field"><label>Local case #</label><input class="input mono" name="localCaseNo" ${S.settings && S.settings.leadNumber === 'agency' ? '' : 'autofocus'} placeholder="e.g. 26-004417"></div>
+      <div class="field"><label>Agency case #</label><input class="input mono" name="agencyCaseNo" ${S.settings && S.settings.leadNumber === 'agency' ? 'autofocus' : ''}></div>
       <div class="field"><label>Outside agency</label><input class="input" name="agency" list="dl-agencies"></div>
-      <div class="field"><label>Agency case #</label><input class="input" name="agencyCaseNo"></div>
+      <div class="field"><label>Offense / case type</label><input class="input" name="offense"></div>
+      <div class="field span2"><label>Case name / description</label><input class="input" name="title" placeholder="e.g. Doe – Child Exploitation  (shown next to the case #)"></div>
       <div class="field"><label>Case agent / requestor</label><input class="input" name="caseAgent"></div>
       <div class="field"><label>Agent contact</label><input class="input" name="agentContact"></div>
       <div class="field span2"><label>Priority</label><div class="row wrap" style="gap:6px">${pr}</div></div>
@@ -940,6 +962,7 @@ async function handleAction(el, e) {
       toast(r.copied ? 'Data copied — now using the new folder' : 'Now using the new folder');
       return render();
     }
+    case 'lead-number': S.settings.leadNumber = el.dataset.val; S.settings = await api('PUT', 'settings', { leadNumber: el.dataset.val }); toast(el.dataset.val === 'agency' ? 'Leading with agency case #' : 'Leading with local case #'); return render();
     case 'motion': localStorage.setItem('motion', el.dataset.val); document.documentElement.classList.toggle('no-motion', el.dataset.val === 'off'); toast(el.dataset.val === 'off' ? 'Animations off' : 'Animations on'); return render();
     case 'toggle-all-tasks': S.showAllTasks = !S.showAllTasks; return render();
     case 'toggle-done': S.showDone = !S.showDone; return render();
@@ -1021,7 +1044,7 @@ async function handleAction(el, e) {
       return;
     }
     case 'delete-case': {
-      if (!(await confirmModal('Delete case?', `<b>${esc(caseTitle(c))}</b> will be moved to the <span class="mono">trash</span> folder inside your data folder (not permanently erased).<br><br>Finished cases should usually be <b>archived</b> instead.`, 'Move to trash', true))) return;
+      if (!(await confirmModal('Delete case?', `<b>${esc(caseText(c))}</b> will be moved to the <span class="mono">trash</span> folder inside your data folder (not permanently erased).<br><br>Finished cases should usually be <b>archived</b> instead.`, 'Move to trash', true))) return;
       await api('DELETE', `cases/${c.id}`);
       await refreshLists();
       S.current = null;
@@ -1139,7 +1162,7 @@ function runSearch() {
   searchSel = Math.min(searchSel, Math.max(0, res.length - 1));
   box.innerHTML = res.map(({ c, arch }, i) => `<div class="sr ${i === searchSel ? 'sel' : ''}" data-go="${arch ? 'archived' : 'case'}/${c.id}">
     ${sigil(c, 30)}
-    <div style="min-width:0;flex:1"><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted" style="font-size:12px">${caseNums(c)}</div></div>${arch ? '<span class="pill">Archived</span>' : prioPill(c.priority)}</div>`).join('')
+    <div style="min-width:0;flex:1"><div style="font-weight:600">${caseLabel(c)}</div><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${arch ? '<span class="pill">Archived</span>' : prioPill(c.priority)}</div>`).join('')
     || '<div class="sr muted">No matches</div>';
   box.hidden = false;
 }
