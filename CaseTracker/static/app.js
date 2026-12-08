@@ -66,10 +66,9 @@ function dueClass(n, warn = 7) { if (n === null) return ''; if (n < 0 || n <= 2)
 function fmtTs(ts) { const d = new Date(ts); return isNaN(d) ? ts : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
 
 // ---------------------------------------------------------------------------- domain helpers
-const stageLabel = (k) => (S.meta.stages.find((s) => s.key === k) || {}).label || k;
+const stageLabel = (k) => (S.meta.stages.find((s) => s.key === k) || {}).label || ({ released: 'Released', done: 'Complete' }[k]) || k;
 const stageIdx = (k) => S.meta.stages.findIndex((s) => s.key === k);
 const prioLabel = (k) => (S.meta.priorities.find((p) => p.key === k) || {}).label || k;
-const devStatusLabel = (k) => (S.meta.deviceStatuses.find((p) => p.key === k) || {}).label || k || 'Received';
 const caseTitle = (c) => c.title || c.localCaseNo || c.agencyCaseNo || 'Untitled case';
 // Case numbers lead everywhere (examiners track by number); the name/description follows.
 const leadNo = (c) => (S.settings && S.settings.leadNumber === 'agency' ? (c.agencyCaseNo || c.localCaseNo) : (c.localCaseNo || c.agencyCaseNo)) || '';
@@ -88,25 +87,67 @@ function caseSub(c) {
   if (c.caseAgent) bits.push(esc(c.caseAgent));
   return bits.join('<span class="faint"> · </span>');
 }
-// Work lives in two places: case-level tasks (legal, report, delivery) and each device's own task list.
-// openTasks() returns both; device tasks come back as copies tagged with _dev (the device id).
-const caseOpenTasks = (c) => (c.tasks || []).filter((t) => !t.done);
+// Work is tracked per DEVICE. Each device moves through the stages on its own timeline; completing a
+// stage is a milestone (date/time + details) that writes one line to the case log. The case itself only
+// has a derived status: Not started -> In progress (any device started) -> Complete (all released).
+const STAGE_NEXT = {
+  intake:      { btn: 'Start work',        todo: (n) => `Start ${n}`,               short: 'Start work', verb: 'Work started' },
+  acquisition: { btn: 'Mark imaged',       todo: (n) => `Image ${n}`,               short: 'Image', verb: 'Imaged' },
+  processing:  { btn: 'Mark processed',    todo: (n) => `Process ${n}`,             short: 'Process', verb: 'Processed' },
+  analysis:    { btn: 'Mark analyzed',     todo: (n) => `Analyze ${n}`,             short: 'Analyze', verb: 'Analyzed' },
+  reporting:   { btn: 'Data provided',     todo: (n) => `Report / provide data — ${n}`, short: 'Report / provide data', verb: 'Report / data provided' },
+  return:      { btn: 'Returned / booked', todo: (n) => `Return or book in ${n}`,   short: 'Return or book in', verb: 'Returned / booked in' },
+};
 const devName = (d) => (d.item ? 'Item ' + d.item : d.type || 'Device');
 const devDesc = (d) => [d.item ? d.type : '', d.makeModel].filter(Boolean).join(' · ');
 const devPrio = (c, d) => d.priority || c.priority;
+const devStage = (d) => (d.stage === 'released' || STAGE_NEXT[d.stage] ? d.stage : 'intake');
+const devReleased = (d) => devStage(d) === 'released';
+const devActive = (d) => !d.notRequested && !devReleased(d);
+const devStageLabel = (d) => (d.notRequested ? 'Not requested' : stageLabel(devStage(d)));
+const nextStageKey = (k) => (S.meta.stages[stageIdx(k) + 1] || { key: 'released' }).key;
+const activeDevs = (c) => (c.devices || []).filter(devActive);
+const vStage = (c) => (c.stage === 'done' ? 'return' : stageIdx(c.stage) >= 0 ? c.stage : 'intake'); // where the case sits on the galaxy/radar
+function caseStatus(c) {
+  if (c.stage === 'done') return ['Complete', 'ok'];
+  if (!c.stage || c.stage === 'intake') return ['Not started', ''];
+  return ['In progress', 'accent'];
+}
+const devStCls = (d) => 'st-' + (d.notRequested ? 'nr' : devStage(d));
+const devStPill = (d) => `<span class="pill stp ${devStCls(d)}">${esc(devStageLabel(d))}</span>`;
+// six little segments: done / current / to come
+function devPipe(d) {
+  const i = devReleased(d) ? 99 : stageIdx(devStage(d));
+  return `<span class="dpipe ${devStCls(d)}">${S.meta.stages.map((st, k) => `<i class="${k < i ? 'done' : k === i ? 'cur' : ''}" title="${esc(st.label)}"></i>`).join('')}</span>`;
+}
+function msText(m) {
+  const x = []; let h;
+  switch (m.stage) {
+    case 'intake': h = 'Work started'; break;
+    case 'acquisition': h = 'Imaged'; x.push(m.tool, m.acq, m.hash ? 'hash ' + m.hash : ''); break;
+    case 'processing': h = 'Processed'; x.push(m.tool); break;
+    case 'analysis': h = 'Analyzed'; break;
+    case 'reporting': h = 'Report / data provided' + (m.to ? ' to ' + m.to : ''); break;
+    case 'return': h = m.method === 'booked' ? 'Booked into property' + (m.to ? ` (${m.to})` : '') : 'Returned' + (m.to ? ' to ' + m.to : ''); break;
+    default: h = 'Moved to ' + stageLabel(m.to);
+  }
+  const ex = x.filter(Boolean);
+  return h + (ex.length ? ' — ' + ex.join(', ') : '') + (m.note ? '. ' + m.note : '');
+}
+const fmtAt = (at) => { const d = new Date(at); return isNaN(d) ? (at || '').replace('T', ' ') : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+// optional per-device notes / to-dos ("get passcode from detective")
+const caseOpenTasks = (c) => (c.tasks || []).filter((t) => !t.done);
 const devTasks = (d) => d.tasks || [];
 const devOpenTasks = (d) => devTasks(d).filter((t) => !t.done).map((t) => ({ ...t, _dev: d.id }));
-const openTasks = (c) => [...caseOpenTasks(c), ...(c.devices || []).flatMap(devOpenTasks)];
-const allTasksCount = (c) => (c.tasks || []).length + (c.devices || []).reduce((n, d) => n + devTasks(d).length, 0);
+const openTasks = (c) => [...caseOpenTasks(c), ...(c.devices || []).filter((d) => !d.notRequested).flatMap(devOpenTasks)];
 const findDev = (c, id) => (c.devices || []).find((d) => d.id === id);
-// little "Item 7 · SanDisk" chip shown next to device tasks
+// little "Item 7 · SanDisk" chip
 function devChip(c, devId, cls = '') {
   const d = findDev(c, devId); if (!d) return '';
   return `<span class="dev-chip ${cls} ${d.bench ? 'bench' : ''}" style="--pc:var(--p-${devPrio(c, d)})">${d.bench ? '<b>⚡</b>' : ''}${esc(devName(d))}${devDesc(d) ? `<span>${esc(devDesc(d))}</span>` : ''}</span>`;
 }
 const allTools = (c) => [...new Set([...(c.tools || []), ...(c.devices || []).flatMap((d) => d.tools || [])])].sort();
 const isArchived = (c) => c && c._where === 'archive';
-const DONE_DEV = ['analyzed', 'returned', 'unable'];
 
 function sortTasks(tasks) {
   return [...tasks].sort((a, b) => {
@@ -116,7 +157,26 @@ function sortTasks(tasks) {
     return 0;
   });
 }
-function nextTask(c) { return sortTasks(openTasks(c))[0]; }
+// the device work queue: one entry per device still being worked, ordered
+// overdue -> on my bench -> soonest due -> already started -> priority -> case urgency
+function devQItem(c, d, u) {
+  const ds = [daysUntil(d.due), ...devOpenTasks(d).map((t) => daysUntil(t.due))].filter((x) => x !== null);
+  return { c, d, due: ds.length ? Math.min(...ds) : null, bench: !!d.bench, started: devStage(d) !== 'intake', p: PRIO_W[devPrio(c, d)] ?? 30, u };
+}
+function cmpQ(a, b) {
+  const oa = a.due !== null && a.due < 0, ob = b.due !== null && b.due < 0;
+  if (oa !== ob) return oa ? -1 : 1;
+  if (a.bench !== b.bench) return a.bench ? -1 : 1;
+  const da = a.due ?? 9999, db = b.due ?? 9999;
+  if (da !== db) return da - db;
+  if (a.started !== b.started) return a.started ? -1 : 1;
+  if (a.p !== b.p) return b.p - a.p;
+  return b.u - a.u || String(a.d.item || '').localeCompare(String(b.d.item || ''), undefined, { numeric: true });
+}
+function caseQueue(c) { const u = urgency(c).score; return activeDevs(c).map((d) => devQItem(c, d, u)).sort(cmpQ); }
+function deviceQueue() { return S.cases.filter((c) => !c.onHold).flatMap(caseQueue).sort(cmpQ); }
+function nextStep(c) { const q = activeDevs(c).map((d) => devQItem(c, d, 0)).sort(cmpQ)[0]; return q ? { ...q, text: STAGE_NEXT[devStage(q.d)].todo(devName(q.d)) } : null; }
+const nextTask = (c) => nextStep(c);
 
 function urgency(c) {
   const why = [];
@@ -128,19 +188,13 @@ function urgency(c) {
     else if (dd <= 7) { s += 30; why.push(['warn', `Due ${rel(dd)}`]); }
     else if (dd <= 14) { s += 15; why.push(['', `Due ${rel(dd)}`]); }
   }
-  const ad = daysUntil(c.authorityExpires);
-  if (ad !== null) {
-    if (ad < 0) { s += 30; why.push(['bad', 'Legal deadline passed']); }
-    else if (ad <= 2) { s += 70; why.push(['bad', `Legal deadline ${rel(ad)}`]); }
-    else if (ad <= 7) { s += 40; why.push(['warn', `Legal deadline ${rel(ad)}`]); }
-  }
   const cd = daysUntil(c.courtDate);
   if (cd !== null && cd >= 0 && cd <= 21) { s += cd <= 7 ? 45 : 25; why.push([cd <= 7 ? 'bad' : 'warn', `Court ${rel(cd)}`]); }
   const od = openTasks(c).filter((t) => t.due && daysUntil(t.due) < 0).length;
-  if (od) { s += 15 * od; why.push(['bad', `${od} overdue task${od > 1 ? 's' : ''}`]); }
+  if (od) { s += 15 * od; why.push(['bad', `${od} overdue to-do${od > 1 ? 's' : ''}`]); }
   const bench = (c.devices || []).filter((d) => d.bench).length;
   if (bench) { s += 25; why.push(['accent', `⚡ ${bench} device${bench > 1 ? 's' : ''} on bench`]); }
-  const devDue = (c.devices || []).filter((d) => !DONE_DEV.includes(d.status)).map((d) => daysUntil(d.due)).filter((x) => x !== null);
+  const devDue = activeDevs(c).map((d) => daysUntil(d.due)).filter((x) => x !== null);
   const devOver = devDue.filter((x) => x < 0).length, devSoon = devDue.filter((x) => x >= 0 && x <= 3).length;
   if (devOver) { s += 20 * devOver; why.push(['bad', `${devOver} device${devOver > 1 ? 's' : ''} overdue`]); }
   else if (devSoon) { s += 15; why.push(['warn', `${devSoon} device${devSoon > 1 ? 's' : ''} due soon`]); }
@@ -186,6 +240,7 @@ const ICONS = {
   note: '<path d="M4 4h16v12H8l-4 4z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   alert: '<path d="M12 3 2 20h20zM12 10v4M12 17h.01"/>',
+  next: '<path d="M5 12h14M13 6l6 6-6 6"/>',
 };
 const icon = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
 function deviceIcon(type) {
@@ -216,9 +271,10 @@ function caseNums(c) {
   return bits.join('<span class="faint">·</span>');
 }
 function stageMini(c) {
-  const i = stageIdx(c.stage);
-  return `<div class="stage-mini">${S.meta.stages.map((_, k) => `<i class="${k <= i ? (c.onHold ? 'on hold' : 'on') : ''}"></i>`).join('')}</div>
-    <div class="stage-label">${c.onHold ? '⏸ ' : ''}${esc(stageLabel(c.stage))}</div>`;
+  const act = activeDevs(c), [st] = caseStatus(c);
+  const at = new Set(act.map(devStage));
+  return `<div class="stage-mini">${S.meta.stages.map((s) => `<i class="${at.has(s.key) ? (c.onHold ? 'on hold' : 'on') : ''}" title="${esc(s.label)}: ${act.filter((d) => devStage(d) === s.key).length}"></i>`).join('')}</div>
+    <div class="stage-label">${c.onHold ? '⏸ ' : ''}${esc(st)}${act.length ? ` · ${act.length} active` : ''}</div>`;
 }
 function chipsInput(key, values, listId, readonly, ph = 'Add…') {
   return `<div class="chips-input" data-chips="${key}">
@@ -302,24 +358,6 @@ function renderNav() {
 }
 
 // ---------------------------------------------------------------------------- dashboard
-function allOpenTasksOrdered() {
-  return S.cases.filter((c) => !c.onHold).flatMap((c) => { const u = urgency(c).score; return openTasks(c).map((t) => {
-    const dv = t._dev ? findDev(c, t._dev) : null;
-    const dd = dv && dv.due ? daysUntil(dv.due) : null;
-    const d = t.due ? daysUntil(t.due) : dd;                  // a device's due date counts for its tasks
-    return { t, c, dv, d, bench: !!(dv && dv.bench), p: PRIO_W[dv ? devPrio(c, dv) : c.priority] ?? 30, u };
-  }); })
-    .sort((a, b) => {
-      const oa = a.d !== null && a.d < 0, ob = b.d !== null && b.d < 0;
-      if (oa !== ob) return oa ? -1 : 1;                       // overdue first
-      if (a.bench !== b.bench) return a.bench ? -1 : 1;        // then what's on my bench
-      if (!!a.t.flag !== !!b.t.flag) return a.t.flag ? -1 : 1; // then flagged
-      const da = a.d ?? 9999, db = b.d ?? 9999;
-      if (da !== db) return da - db;                           // then soonest due
-      if (a.p !== b.p) return b.p - a.p;                       // then device / case priority
-      return b.u - a.u;                                        // then most urgent case
-    });
-}
 function heat(d) {
   if (d === null) return 'var(--faint)';
   if (d < 0) return 'var(--bad)';
@@ -332,12 +370,13 @@ const dueText = (d) => d === null ? 'no date' : d < 0 ? `${-d}d overdue` : d ===
 
 function viewDashboard() {
   const cases = S.cases.map((c) => ({ c, u: urgency(c) })).sort((a, b) => b.u.score - a.u.score);
-  const tasks = allOpenTasksOrdered();
-  const overdueTasks = tasks.filter((x) => x.d !== null && x.d < 0).length;
+  const queue = deviceQueue();
+  const overdueTasks = queue.filter((x) => x.due !== null && x.due < 0).length;
   const overdueCases = S.cases.filter((c) => daysUntil(c.dueDate) !== null && daysUntil(c.dueDate) < 0).length;
   const due7 = S.cases.filter((c) => { const d = daysUntil(c.dueDate); return d !== null && d >= 0 && d <= 7; }).length;
   const hot = S.cases.filter((c) => c.priority === 'critical' || c.priority === 'high').length;
-  const devPending = S.cases.flatMap((c) => c.devices || []).filter((d) => !DONE_DEV.includes(d.status)).length;
+  const devPending = S.cases.flatMap(activeDevs).filter((d) => devStage(d) !== 'intake').length;
+  const devWaiting = S.cases.flatMap(activeDevs).length - devPending;
   const hr = new Date().getHours();
   const greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
   const name = S.settings.examiner ? ', ' + esc(S.settings.examiner.split(' ')[0]) : '';
@@ -346,7 +385,7 @@ function viewDashboard() {
     return `<div class="page-head"><div><div class="hud-label">Situation report</div><h1>${greet}${name}</h1><div class="sub">No active cases yet.</div></div></div>
       <div class="card hud empty" style="padding:70px 20px"><div class="big">🛰️</div>
       <div style="font-size:17px;font-weight:600;color:var(--text);margin-bottom:6px">Your radar is clear</div>
-      <div style="margin-bottom:18px">Add a case and it appears on the radar, the runway and your mission queue.</div>
+      <div style="margin-bottom:18px">Add a case and its devices, and they show up in the galaxy, the runway and your work queue.</div>
       <button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div>`;
   }
   const stat = (n, label, cls, ic) => `<div class="stat ${cls}"><div class="stat-ic">${icon(ic)}</div><div class="n" data-count="${n}">${n}</div><div class="l">${label}</div></div>`;
@@ -360,12 +399,12 @@ function viewDashboard() {
     ${stat(S.cases.length, 'Active cases', '', 'folder')}
     ${stat(hot, 'Critical / high', hot ? 'warn' : '', 'flag')}
     ${stat(due7, 'Due in 7 days', due7 ? 'warn' : '', 'clock')}
-    ${stat(overdueCases + overdueTasks, `Overdue · ${overdueCases} case${overdueCases === 1 ? '' : 's'} · ${overdueTasks} task${overdueTasks === 1 ? '' : 's'}`, overdueCases + overdueTasks ? 'bad' : 'ok', 'alert')}
-    ${stat(devPending, 'Devices in progress', '', 'phone')}
+    ${stat(overdueCases + overdueTasks, `Overdue · ${overdueCases} case${overdueCases === 1 ? '' : 's'} · ${overdueTasks} device${overdueTasks === 1 ? '' : 's'}`, overdueCases + overdueTasks ? 'bad' : 'ok', 'alert')}
+    ${stat(devPending, `Devices in progress${devWaiting ? ` · ${devWaiting} not started` : ''}`, '', 'phone')}
   </div>
   <div class="dash2">
     <div class="card hud radar-card ${radarMode() === 'sphere' ? 'space' : ''}">
-      <div class="card-head"><h3>Case ${radarMode() === 'sphere' ? 'Galaxy' : 'Radar'}</h3><span class="hint">${radarMode() === 'sphere' ? 'higher = due sooner · red cap = overdue · wedge = stage · drag to orbit · scroll to fly · click a star' : 'centre = most urgent · slice = stage · colour = priority · size = devices'}</span>
+      <div class="card-head"><h3>Case ${radarMode() === 'sphere' ? 'Galaxy' : 'Radar'}</h3><span class="hint">${radarMode() === 'sphere' ? 'higher = due sooner · red cap = overdue · wedge = where its devices are · drag to orbit · scroll to fly · click a star' : 'centre = most urgent · slice = stage · colour = priority · size = devices'}</span>
         <div class="seg sm" style="margin-left:auto"><button class="${radarMode() === 'sphere' ? 'on' : ''}" data-action="radar-mode" data-val="sphere">3D</button><button class="${radarMode() === 'flat' ? 'on' : ''}" data-action="radar-mode" data-val="flat">Flat</button></div></div>
       <div class="radar-wrap" id="radar"><canvas></canvas><div class="radar-tip"></div>
         ${radarMode() === 'sphere' ? `<div class="sph-ctl"><button data-sph="full" title="Full screen (Esc to exit)">⛶</button><button data-sph="spin" title="Auto-rotate">⟳</button><button data-sph="in" title="Fly in">+</button><button data-sph="out" title="Fly out">−</button><button data-sph="reset" title="Reset view">⌂</button></div><div class="sph-detail"></div>` : ''}</div>
@@ -373,9 +412,9 @@ function viewDashboard() {
         <span><i class="pulse-dot"></i>Overdue</span><span><i class="link-dot"></i>Same agency / agent</span></div>
     </div>
     <div class="dash-col">
-      ${nextActionCard(tasks[0])}
+      ${nextActionCard(queue[0])}
       ${benchCard()}
-      <div class="card">${missionQueue(tasks.slice(1))}</div>
+      <div class="card">${upNext(queue.slice(1))}</div>
     </div>
   </div>
   <div class="card hud" style="margin-top:20px">
@@ -392,66 +431,70 @@ function viewDashboard() {
   </div>`;
 }
 
+// the one button that completes a device's current stage (opens the milestone dialog)
+function msBtn(c, d, cls = '') {
+  if (!devActive(d)) return '';
+  return `<button class="btn ${cls}" data-action="ms-open" data-case="${c.id}" data-dev="${d.id}" title="${esc(STAGE_NEXT[devStage(d)].verb)} → ${esc(stageLabel(nextStageKey(devStage(d))))}">${icon('check')}${esc(STAGE_NEXT[devStage(d)].btn)}</button>`;
+}
 function nextActionCard(x) {
-  if (!x) return `<div class="card hud next-card"><div class="hud-label">Next action</div><div class="na-text">All tasks complete ✨</div><div class="muted">Add tasks to a case and the most urgent one appears here.</div></div>`;
-  const { t, c, d } = x;
-  return `<div class="card hud next-card" data-case-id="${c.id}" style="--hc:${heat(d)}">
-    <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(d)}">${t.flag ? '⚑ ' : ''}${dueText(d)}</span></div>
-    <div class="na-text">${esc(t.text)}</div>
-    ${t._dev ? `<div style="margin:-4px 0 10px">${devChip(c, t._dev, 'lg')}</div>` : ''}
-    <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${prioPill(c.priority)}</div>
+  if (!x) return `<div class="card hud next-card"><div class="hud-label">Next action</div><div class="na-text">Nothing in the queue ✨</div><div class="muted">Add devices to a case and their next step appears here.</div></div>`;
+  const { c, d, due } = x;
+  const todo = devOpenTasks(d)[0];
+  return `<div class="card hud next-card" data-case-id="${c.id}" style="--hc:${heat(due)}">
+    <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(due)}">${d.bench ? '⚡ on bench · ' : ''}${dueText(due)}</span></div>
+    <div class="na-text">${esc(STAGE_NEXT[devStage(d)].todo(devName(d)))}</div>
+    <div class="na-dev">${icon(deviceIcon(d.type))}<span>${esc(devDesc(d) || d.type || '')}</span>${devPipe(d)}</div>
+    ${todo ? `<div class="muted" style="font-size:12.5px;margin:-2px 0 10px">To-do: ${todo.flag ? '⚑ ' : ''}${esc(todo.text)}</div>` : ''}
+    <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${prioPill(devPrio(c, d))}</div>
     <div class="row" style="margin-top:14px;gap:8px">
-      <button class="btn primary" data-action="complete-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}">${icon('check')}Done</button>
-      <button class="btn" data-action="open-case" data-id="${c.id}">Open case</button>
-      <span class="grow"></span>
-      <button class="btn icon ghost" title="Edit / reschedule" data-action="edit-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}">${icon('edit')}</button>
+      ${msBtn(c, d, 'primary')}
+      <button class="btn" data-action="open-device" data-id="${c.id}" data-dev="${d.id}">Open device</button>
     </div>
   </div>`;
 }
 
 // what's physically on my bench right now, across every case
 function benchCard() {
-  const items = S.cases.flatMap((c) => (c.devices || []).filter((d) => d.bench).map((d) => ({ c, d })))
+  const items = S.cases.flatMap((c) => activeDevs(c).filter((d) => d.bench).map((d) => ({ c, d })))
     .sort((a, b) => (PRIO_W[devPrio(b.c, b.d)] ?? 30) - (PRIO_W[devPrio(a.c, a.d)] ?? 30));
   return `<div class="card bench-card"><div class="card-head"><h3>⚡ On My Bench</h3><span class="hint">${items.length ? `${items.length} device${items.length > 1 ? 's' : ''} in hand` : 'devices you are working now'}</span></div>
-    ${items.length ? items.map(({ c, d }) => {
-      const all = devTasks(d), ot = sortTasks(devOpenTasks(d)), done = all.length - ot.length, pr = devPrio(c, d);
-      return `<div class="bn-row" data-action="open-device" data-id="${c.id}" data-dev="${d.id}" data-case-id="${c.id}" style="--pc:var(--p-${pr})">
+    ${items.length ? items.map(({ c, d }) => `<div class="bn-row" data-action="open-device" data-id="${c.id}" data-dev="${d.id}" data-case-id="${c.id}" style="--pc:var(--p-${devPrio(c, d)})">
         <span class="bn-ico">${icon(deviceIcon(d.type))}</span>
         <div class="bn-txt"><div><b>${esc(devName(d))}</b> <span class="muted">${esc(d.makeModel || d.type || '')}</span></div>
           <div class="bn-case">${caseLabel(c, 'sm')}</div>
-          ${ot[0] ? `<div class="bn-next">→ ${esc(ot[0].text)}</div>` : '<div class="bn-next faint">No open tasks — add the next step</div>'}</div>
-        <div class="bn-prog"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="var(--ring-track)" stroke-width="3.5"/><circle cx="18" cy="18" r="15" fill="none" stroke="var(--pc)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${(all.length ? done / all.length : 0) * 94.2} 94.2" transform="rotate(-90 18 18)"/></svg><span>${done}/${all.length}</span></div>
-      </div>`;
-    }).join('') : `<div class="faint" style="font-size:12.5px;padding:4px 2px 2px">Open a case's <b>Devices</b> tab and tap <b>⚡</b> on the devices you're working. They'll show here and jump to the top of your queue.</div>`}
+          <div class="bn-next">${devPipe(d)} <span>${esc(stageLabel(devStage(d)))}</span></div></div>
+        ${msBtn(c, d, 'sm')}
+      </div>`).join('') : `<div class="faint" style="font-size:12.5px;padding:4px 2px 2px">Tap <b>⚡</b> on the devices you're physically working. They'll show here and jump to the top of your queue.</div>`}
   </div>`;
 }
 
-function missionQueue(list) {
+function upNext(list) {
   const lim = S.showAllTasks ? list.length : 9;
-  return `<div class="card-head"><h3>Mission Queue</h3><span class="hint">overdue → ⚡ bench → flagged → soonest</span></div>
-    ${list.length ? list.slice(0, lim).map(({ t, c, d }, i) => `<div class="mq-row" data-case-id="${c.id}" style="--hc:${heat(d)}">
+  return `<div class="card-head"><h3>Up Next</h3><span class="hint">every device you're working · overdue → ⚡ bench → soonest</span></div>
+    ${list.length ? list.slice(0, lim).map(({ c, d, due }, i) => `<div class="mq-row" data-case-id="${c.id}" style="--hc:${heat(due)}">
       <span class="mq-n">${i + 2}</span>
-      <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}" title="Mark done">
-      <div class="mq-txt"><div>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</div>
-        <div class="mq-case" ${t._dev ? `data-action="open-device" data-id="${c.id}" data-dev="${t._dev}"` : `data-action="open-case" data-id="${c.id}"`}>${sigil(c, 14)}${caseLabel(c, 'sm')}${t._dev ? devChip(c, t._dev) : ''}</div></div>
-      <span class="mq-due">${dueText(d)}</span>
+      <button class="mq-ok" data-action="ms-open" data-case="${c.id}" data-dev="${d.id}" title="${esc(STAGE_NEXT[devStage(d)].btn)}">${icon('check')}</button>
+      <div class="mq-txt"><div>${d.bench ? '<span class="flag" style="color:#ffd23f">⚡</span> ' : ''}${esc(STAGE_NEXT[devStage(d)].todo(devName(d)))} <span class="muted" style="font-size:12px">${esc(d.makeModel || '')}</span></div>
+        <div class="mq-case" data-action="open-device" data-id="${c.id}" data-dev="${d.id}">${sigil(c, 14)}${caseLabel(c, 'sm')}</div></div>
+      <span class="mq-due">${dueText(due)}</span>
     </div>`).join('') : '<div class="empty" style="padding:16px">Nothing else queued.</div>'}
     ${list.length > 9 ? `<div style="text-align:center;margin-top:8px"><button class="btn sm ghost" data-action="toggle-all-tasks">${S.showAllTasks ? 'Show fewer' : `Show all ${list.length}`}</button></div>` : ''}`;
 }
 
 function pipeline() {
   const st = S.meta.stages;
-  const counts = st.map((s) => S.cases.filter((c) => c.stage === s.key));
+  const devs = S.cases.flatMap((c) => activeDevs(c).map((d) => ({ c, d })));
+  const counts = st.map((s) => devs.filter((x) => devStage(x.d) === s.key));
   const max = Math.max(1, ...counts.map((x) => x.length));
-  return `<div class="card-head"><h3>Exam Pipeline</h3><span class="right"><a class="btn sm ghost" href="#/board">Board →</a></span></div>
+  const released = S.cases.reduce((n, c) => n + (c.devices || []).filter(devReleased).length, 0);
+  return `<div class="card-head"><h3>Device Pipeline</h3><span class="hint">every device you're working, by stage</span><span class="right"><a class="btn sm ghost" href="#/board">Board →</a></span></div>
     <div class="pipe">${st.map((s, i) => {
-      const n = counts[i].length;
+      const n = counts[i].length; const cs = [...new Map(counts[i].map((x) => [x.c.id, x.c])).values()];
       return `<a class="pipe-node ${n ? 'has' : ''}" href="#/board" style="--k:${n / max}">
         <div class="pipe-orb"><span>${n}</span></div><div class="pipe-l">${esc(s.label)}</div>
-        <div class="pipe-sig">${counts[i].slice(0, 4).map((c) => sigil(c, 16)).join('')}${n > 4 ? `<span class="faint">+${n - 4}</span>` : ''}</div></a>`;
+        <div class="pipe-sig">${cs.slice(0, 4).map((c) => sigil(c, 16)).join('')}${cs.length > 4 ? `<span class="faint">+${cs.length - 4}</span>` : ''}</div></a>`;
     }).join('<div class="pipe-link"><i></i></div>')}</div>
-    ${S.cases.some((c) => c.onHold) ? `<div class="muted" style="font-size:12.5px;margin-top:10px">⏸ ${S.cases.filter((c) => c.onHold).length} on hold</div>` : ''}`;
+    <div class="muted" style="font-size:12.5px;margin-top:10px">${released ? `✓ ${released} released in active cases` : ''}${S.cases.some((c) => c.onHold) ? `${released ? ' · ' : ''}⏸ ${S.cases.filter((c) => c.onHold).length} case${S.cases.filter((c) => c.onHold).length > 1 ? 's' : ''} on hold` : ''}</div>`;
 }
 
 function focusItem(c, u, i) {
@@ -463,7 +506,8 @@ function focusItem(c, u, i) {
       <div class="t">${caseLabel(c)} ${prioPill(c.priority)}</div>
       <div class="meta">${caseSub(c) || '<span class="faint">No agency / agent yet</span>'}</div>
       ${u.why.length ? `<div class="why">${whyPills(u.why)}</div>` : ''}
-      ${nt ? `<div class="next"><b>Next:</b> ${nt.flag ? '<span class="flag">⚑</span> ' : ''}${esc(nt.text)}${nt._dev ? ' ' + devChip(c, nt._dev) : ''}${nt.due ? ` <span class="muted">· ${rel(daysUntil(nt.due))}</span>` : ''}</div>` : ''}
+      ${nt ? `<div class="next"><b>Next:</b> ${nt.bench ? '<span style="color:#ffd23f">⚡</span> ' : ''}${esc(nt.text)} <span class="muted">${esc(nt.d.makeModel || '')}</span>${nt.due !== null ? ` <span class="muted">· ${dueText(nt.due)}</span>` : ''}</div>`
+        : (c.devices || []).length ? '' : '<div class="next faint">No devices yet</div>'}
     </div>
     <div>${stageMini(c)}</div>
   </div>`;
@@ -489,56 +533,56 @@ function taskRow(t, c, showCase, readonly, showDev = true) {
 }
 
 // ---------------------------------------------------------------------------- board
+// Devices are the cards; within each column they're grouped under their case number.
 function viewBoard() {
   const f = S.board.prio;
-  const cases = S.cases.filter((c) => !f || c.priority === f).map((c) => ({ c, u: urgency(c) }));
-  return `<div class="page-head"><div><h1>Board</h1><div class="sub">Drag cards between columns as exams progress.</div></div>
+  const cases = S.cases.map((c) => ({ c, u: urgency(c).score })).sort((a, b) => b.u - a.u);
+  const released = S.cases.reduce((n, c) => n + (c.devices || []).filter(devReleased).length, 0);
+  const notReq = S.cases.reduce((n, c) => n + (c.devices || []).filter((d) => d.notRequested).length, 0);
+  return `<div class="page-head"><div><h1>Board</h1><div class="sub">Every device you're working, by stage and grouped by case. Drag a device to the next column (or press ✓) to log that step.</div></div>
     <div class="actions">${prioSeg('board-prio', f)}<button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div></div>
-    <div class="board">${S.meta.stages.map((s) => {
-      const col = cases.filter(({ c }) => c.stage === s.key).sort((a, b) => b.u.score - a.u.score);
-      return `<div class="col" data-stage="${s.key}"><div class="col-head">${esc(s.label)} <span class="n">${col.length}</span></div>
-        ${col.map(({ c, u }) => boardCard(c, u)).join('') || '<div class="faint" style="text-align:center;padding:20px 0;font-size:12.5px">Drop cases here</div>'}</div>`;
-    }).join('')}</div>`;
+    <div class="board dboard">${S.meta.stages.map((st) => {
+      const groups = cases.map(({ c }) => ({ c, ds: activeDevs(c).filter((d) => devStage(d) === st.key && (!f || devPrio(c, d) === f)) })).filter((g) => g.ds.length);
+      // a case with no devices yet still needs to show up somewhere
+      if (st.key === 'intake') cases.forEach(({ c }) => { if (!(c.devices || []).length && (!f || c.priority === f)) groups.push({ c, ds: [] }); });
+      const n = groups.reduce((k, g) => k + g.ds.length, 0);
+      return `<div class="col" data-stage="${st.key}"><div class="col-head">${esc(st.label)} <span class="n">${n}</span></div>
+        ${groups.map(({ c, ds }) => boardGroup(c, ds)).join('') || '<div class="faint" style="text-align:center;padding:20px 0;font-size:12.5px">Drop devices here</div>'}</div>`;
+    }).join('')}</div>
+    ${released || notReq ? `<div class="muted" style="font-size:12.5px;margin-top:12px">${released ? `✓ ${released} device${released > 1 ? 's' : ''} released (returned / booked in) — still listed in their case.` : ''} ${notReq ? `${notReq} not requested for exam — kept in their case, off the board.` : ''}</div>` : ''}`;
 }
-function boardCard(c, u) {
-  const tt = (c.tasks || []).length, td = (c.tasks || []).filter((t) => t.done).length;
-  const dd = daysUntil(c.dueDate);
-  const nd = nearestDeadline(c);
-  const win = Math.max(1, (dd ?? (nd ? nd.d : 0)) - (daysUntil(c.receivedDate) ?? -14));
-  return `<div class="bcard" draggable="true" data-id="${c.id}" data-action="open-case" style="--h:${caseHue(c)}">
-    <span class="bar" style="background:var(--p-${c.priority});box-shadow:0 0 10px var(--p-${c.priority})"></span>
-    <div class="bc-top">${sigil(c, 34)}<div style="min-width:0;flex:1">
-      <div class="t bc-no">${c.pinned ? '📌 ' : ''}${esc(leadNo(c) || caseName(c))}</div>
-      <div class="bc-name">${leadNo(c) ? esc(caseName(c)) : ''}</div>
-      <div class="nums">${caseSub(c)}</div></div>
-      ${nd ? `<div class="bc-ring" title="${esc(nd.kind)} ${dueText(nd.d)}">${ringGauge(nd.d, win, heat(nd.d), 40)}<small class="${nd.d <= 0 ? 'bad' : ''}">${nd.d < 0 ? 'over' : nd.d === 0 ? 'today' : nd.d === 1 ? 'day' : 'days'}</small></div>` : ''}</div>
-    <div class="foot">${prioPill(c.priority)}
-      ${c.onHold ? '<span class="pill warn">⏸ Hold</span>' : ''}
-      ${dd !== null ? `<span class="pill ${dueClass(dd)}">${dd < 0 ? `${-dd}d overdue` : 'Due ' + fmtDate(c.dueDate)}</span>` : ''}
-      ${(c.devices || []).length ? `<span class="pill">${c.devices.length} dev</span>` : ''}
-      ${u.why.filter(([k, t]) => /Legal|Court/.test(t)).map(([k, t]) => `<span class="pill ${k}">${esc(t)}</span>`).join('')}
-    </div>
-    ${tt ? `<div class="progress" title="${td}/${tt} tasks done"><i style="width:${(td / tt) * 100}%"></i></div>` : ''}
+function boardGroup(c, ds) {
+  return `<div class="bgroup" style="--h:${caseHue(c)};--pc:var(--p-${c.priority})">
+    <div class="bg-head" data-action="open-case" data-id="${c.id}">${sigil(c, 18)}<span class="bg-no">${c.pinned ? '📌 ' : ''}${esc(leadNo(c) || caseName(c))}</span><span class="bg-name">${leadNo(c) ? esc(caseName(c)) : ''}</span>${c.onHold ? '<span class="pill warn sm">⏸</span>' : ''}</div>
+    ${ds.map((d) => { const dd = daysUntil(d.due); return `<div class="dcard ${d.bench ? 'bench' : ''}" draggable="true" data-case="${c.id}" data-dev="${d.id}" data-action="open-device" data-id="${c.id}" style="--pc:var(--p-${devPrio(c, d)})">
+      <span class="dc-ico">${d.bench ? '⚡' : icon(deviceIcon(d.type))}</span>
+      <div class="dc-t"><b>${esc(devName(d))}${dd !== null ? ` <span class="pill sm ${dueClass(dd, 3)}">${dd < 0 ? `${-dd}d over` : rel(dd)}</span>` : ''}</b><span>${esc(d.makeModel || d.type || '')}</span></div>
+      <button class="dc-ok" data-action="ms-open" data-case="${c.id}" data-dev="${d.id}" title="${esc(STAGE_NEXT[devStage(d)].btn)}">${icon('check')}</button>
+    </div>`; }).join('') || `<div class="faint" style="font-size:12px;padding:4px 8px 6px">No devices yet</div>`}
   </div>`;
 }
 function wireBoard() {
-  $$('.bcard').forEach((el) => {
-    el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.id); el.classList.add('dragging'); });
+  $$('.dcard').forEach((el) => {
+    el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.case + '|' + el.dataset.dev); el.classList.add('dragging'); });
     el.addEventListener('dragend', () => el.classList.remove('dragging'));
   });
   $$('.col').forEach((col) => {
     col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('drag-over'); });
     col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove('drag-over'); });
-    col.addEventListener('drop', async (e) => {
+    col.addEventListener('drop', (e) => {
       e.preventDefault(); col.classList.remove('drag-over');
-      const id = e.dataTransfer.getData('text/plain');
-      const c = S.cases.find((x) => x.id === id);
-      if (c && c.stage !== col.dataset.stage) {
-        await saveCase(id, { stage: col.dataset.stage });
-        toast(`${caseText(c)} → ${stageLabel(col.dataset.stage)}`);
-      }
+      const [cid, did] = e.dataTransfer.getData('text/plain').split('|');
+      const c = getCase(cid), d = c && findDev(c, did);
+      if (d) moveDevice(c, d, col.dataset.stage);
     });
   });
+}
+// one step forward = that stage's milestone dialog; anything else = a plain "move" with an optional note
+function moveDevice(c, d, target) {
+  const cur = devStage(d);
+  if (target === cur) return;
+  if (target === nextStageKey(cur)) return milestoneModal(c.id, d.id);
+  return moveModal(c.id, d.id, target);
 }
 function prioSeg(action, cur, includeAll = true) {
   const opts = (includeAll ? [{ key: '', label: 'All' }] : []).concat(S.meta.priorities);
@@ -556,11 +600,11 @@ function caseMatches(c, q) {
 }
 function viewCases() {
   const L = S.list;
-  let rows = S.cases.filter((c) => caseMatches(c, L.q) && (!L.prio || c.priority === L.prio) && (!L.stage || c.stage === L.stage))
+  let rows = S.cases.filter((c) => caseMatches(c, L.q) && (!L.prio || c.priority === L.prio) && (!L.stage || caseStatus(c)[0] === L.stage))
     .map((c) => ({ c, u: urgency(c) }));
   const key = {
     score: (r) => -r.u.score, title: (r) => caseText(r.c).toLowerCase(), prio: (r) => PRIO_ORDER[r.c.priority],
-    stage: (r) => stageIdx(r.c.stage), due: (r) => r.c.dueDate || '9999', agency: (r) => (r.c.agency || '').toLowerCase(),
+    stage: (r) => stageIdx(vStage(r.c)), due: (r) => r.c.dueDate || '9999', agency: (r) => (r.c.agency || '').toLowerCase(),
     updated: (r) => -(new Date(r.c.updated).getTime() || 0), received: (r) => r.c.receivedDate || '',
   }[L.sort] || ((r) => -r.u.score);
   rows.sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * L.dir; });
@@ -570,25 +614,24 @@ function viewCases() {
     <div class="filters">
       <input class="input" style="width:280px" placeholder="Filter…" value="${esc(L.q)}" data-input="list-q" data-fk="list-q">
       ${prioSeg('list-prio', L.prio)}
-      <select class="input" data-change="list-stage"><option value="">All stages</option>${S.meta.stages.map((s) => `<option value="${s.key}" ${L.stage === s.key ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select>
+      <select class="input" data-change="list-stage"><option value="">Any status</option>${['Not started', 'In progress', 'Complete'].map((x) => `<option ${L.stage === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
     </div>
     <div class="card" style="padding:4px 6px">
     <table class="table"><thead><tr>
-      ${th('score', 'Rank')}${th('title', 'Case')}${th('prio', 'Priority')}${th('stage', 'Stage')}${th('agency', 'Agency')}<th>Devices</th><th>Tasks</th>${th('due', 'Due')}${th('updated', 'Updated')}
+      ${th('score', 'Rank')}${th('title', 'Case')}${th('prio', 'Priority')}${th('stage', 'Status')}${th('agency', 'Agency')}<th>Devices</th>${th('due', 'Due')}${th('updated', 'Updated')}
     </tr></thead><tbody>
     ${rows.map(({ c, u }, i) => {
-      const dd = daysUntil(c.dueDate); const tt = allTasksCount(c); const td = tt - openTasks(c).length;
+      const dd = daysUntil(c.dueDate); const act = activeDevs(c).length, all = (c.devices || []).length;
       return `<tr data-action="open-case" data-id="${c.id}">
         <td class="muted">${L.sort === 'score' && L.dir === 1 ? i + 1 : ''}${c.pinned ? ' 📌' : ''}</td>
         <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${caseLabel(c)}</div><div class="muted" style="font-size:12px">${caseSub(c)}</div></div></div></td>
         <td>${prioPill(c.priority)}</td>
-        <td>${esc(stageLabel(c.stage))}${c.onHold ? ' <span class="pill warn">Hold</span>' : ''}</td>
+        <td><span class="pill ${caseStatus(c)[1]}">${caseStatus(c)[0]}</span>${c.onHold ? ' <span class="pill warn">Hold</span>' : ''}</td>
         <td>${esc(c.agency)}<div class="muted" style="font-size:12px">${esc(c.caseAgent)}</div></td>
-        <td>${(c.devices || []).length || '<span class="faint">–</span>'}</td>
-        <td>${tt ? `${td}/${tt}` : '<span class="faint">–</span>'}</td>
+        <td>${all ? `${act} active <span class="faint">/ ${all}</span>` : '<span class="faint">–</span>'}</td>
         <td>${dd !== null ? `<span class="pill ${dueClass(dd)}">${fmtDate(c.dueDate)}</span>` : '<span class="faint">–</span>'}</td>
         <td class="muted" style="font-size:12.5px">${fmtTs(c.updated)}</td></tr>`;
-    }).join('') || `<tr><td colspan="9" class="empty">No matching cases.</td></tr>`}
+    }).join('') || `<tr><td colspan="8" class="empty">No matching cases.</td></tr>`}
     </tbody></table></div>`;
 }
 
@@ -621,8 +664,6 @@ function viewSettings() {
     <div class="grid2">
       <div class="card">${ta('tools', 'Forensic tools', 'Suggested when logging tools on a case or device.')}</div>
       <div class="card">${ta('deviceTypes', 'Device types', 'Suggested when adding devices.')}</div>
-      <div class="card">${ta('taskTemplate', 'Case checklist (case-level work)', 'Added to new cases (optional) or via “Add case checklist”. Keep device work out of this — each device has its own tasks.')}</div>
-      <div class="card">${ta('deviceTaskPresets', 'Device quick-add steps', 'One-tap buttons on every device, e.g. Photograph, Acquire / image, Verify hash. Add only the ones you are actually doing.')}</div>
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
@@ -645,39 +686,34 @@ function viewSettings() {
 function viewCase() {
   const c = S.current; if (!c) return '';
   const ro = isArchived(c);
-  const tab = S.route.tab;
+  const tab = ['details', 'log'].includes(S.route.tab) ? S.route.tab : 'overview';
   const base = ro ? `#/archived/${c.id}` : `#/case/${c.id}`;
   const dis = ro ? 'disabled' : '';
-  const stIdx = stageIdx(c.stage);
-  const nOpen = caseOpenTasks(c).length;
+  const [stTxt, stCls] = caseStatus(c);
   const dbox = (key, label, warn = 7) => {
     const d = ro ? null : daysUntil(c[key]); // countdowns mean nothing once a case is closed
     const cls = key === 'receivedDate' ? '' : dueClass(d, warn);
     const cd = d === null ? '' : key === 'receivedDate' ? `<span class="countdown ok">${d === 0 ? 'today' : -d + 'd ago'}</span>` : `<span class="countdown ${cls}">${d < 0 ? `${-d}d past` : rel(d)}</span>`;
-    const rec = daysUntil(c.receivedDate);
-    const ring = key === 'receivedDate'
-      ? ringGauge(d === null ? null : -d, null, 'var(--accent)', 54, 'days').replace(/stroke-dasharray="[^"]*" transform/, 'stroke-dasharray="0 999" transform')
-      : ringGauge(d, d === null ? 30 : Math.max(1, d - (rec ?? -14)), d === null ? 'var(--faint)' : heat(d), 54, d === null ? '' : d < 0 ? 'over' : 'days');
-    return `<div class="date-box ${cls === 'ok' ? '' : cls}">${ring}<div class="db-r"><label>${label} ${cd}</label><input type="date" value="${esc(c[key])}" data-field="${key}" data-fk="f-${key}" ${dis}></div></div>`;
+    return `<div class="date-chip ${cls === 'ok' ? '' : cls}"><label>${label} ${cd}</label><input type="date" value="${esc(c[key])}" data-field="${key}" data-fk="f-${key}" ${dis}></div>`;
   };
-
+  const devs = c.devices || [];
   const hero = `
   ${ro ? `<div class="readonly-banner">${icon('archive').replace('<svg', '<svg width="18" height="18"')}<span>Archived ${fmtDate((c.archivedAt || '').slice(0, 10), true)} — read-only.${c.disposition ? ' Disposition: ' + esc(c.disposition) : ''}</span>
     <button class="btn sm" data-action="reopen-case">${icon('reopen')}Reopen case</button></div>` : ''}
   ${c.onHold && !ro ? `<div class="readonly-banner">${icon('pause').replace('<svg', '<svg width="18" height="18"')}<span><b>On hold.</b></span>
     <input class="input" style="max-width:420px" placeholder="Reason (waiting on warrant, passcode, lab, DA…)" value="${esc(c.holdReason)}" data-field="holdReason" data-fk="f-holdReason">
     <button class="btn sm" data-action="toggle-hold">${icon('play')}Resume</button></div>` : ''}
-  <div class="case-hero hud" style="--pc:var(--p-${c.priority});--h:${caseHue(c)}">
+  <div class="case-hero hud compact" style="--pc:var(--p-${c.priority});--h:${caseHue(c)}">
     <div class="top">
       <div style="flex:1;min-width:300px">
         <a href="${ro ? '#/archive' : '#/cases'}" class="muted" style="font-size:12.5px;display:inline-flex;align-items:center;gap:3px">${icon('back').replace('<svg', '<svg width="14" height="14"')}${ro ? 'Archive' : 'All cases'}</a>
-        <div class="hero-title">${sigil(c, 64, 'hero-sigil')}<div class="hero-id">
-          ${leadNo(c) ? `<div class="hero-no">${esc(leadNo(c))}</div>` : ''}
+        <div class="hero-title">${sigil(c, 54, 'hero-sigil')}<div class="hero-id">
+          ${leadNo(c) ? `<div class="hero-no">${esc(leadNo(c))} <span class="pill ${stCls}">${stTxt}</span></div>` : `<span class="pill ${stCls}">${stTxt}</span>`}
           <input class="title-input" value="${esc(c.title)}" placeholder="Case name / description" data-field="title" data-fk="f-title" ${dis}></div></div>
         <div class="nums">
           ${c.localCaseNo && leadNo(c) !== c.localCaseNo ? `<span class="tag"><b>Local</b><span class="mono">${esc(c.localCaseNo)}</span></span>` : ''}
           ${c.agencyCaseNo && leadNo(c) !== c.agencyCaseNo ? `<span class="tag"><b>${esc(c.agency || 'Agency')}</b><span class="mono">${esc(c.agencyCaseNo)}</span></span>` : (c.agency ? `<span class="tag"><b>Agency</b>${esc(c.agency)}</span>` : '')}
-          ${c.labRequestNo ? `<span class="tag"><b>Lab req</b><span class="mono">${esc(c.labRequestNo)}</span></span>` : ''}
+          ${c.caseAgent ? `<span class="tag"><b>Agent</b>${esc(c.caseAgent)}</span>` : ''}
           ${c.offense ? `<span class="tag">${esc(c.offense)}</span>` : ''}
         </div>
       </div>
@@ -687,34 +723,44 @@ function viewCase() {
         ${ro || c.onHold ? '' : `<button class="btn" data-action="toggle-hold" title="Put on hold">${icon('pause')}Hold</button>`}
       </div>
     </div>
-    <div class="stepper">${S.meta.stages.map((s, i) => `<button class="step ${i < stIdx ? 'done' : ''} ${i === stIdx ? 'cur' : ''} ${c.onHold ? 'hold' : ''}" ${ro ? 'disabled' : `data-action="set-stage" data-val="${s.key}"`}>
-      <div class="bub">${i < stIdx ? '✓' : i + 1}</div>${esc(s.label)}</button>`).join('')}</div>
-    <div class="dates">${dbox('receivedDate', 'Received')}${dbox('dueDate', 'Due date')}${dbox('authorityExpires', 'Legal deadline', 10)}${dbox('courtDate', 'Court date', 14)}</div>
-    <div class="row wrap" style="margin-top:16px;gap:8px">
-      <button class="btn sm" data-action="open-folder">${icon('folder')}Open case folder</button>
-      <button class="btn sm" data-action="summary">${icon('print')}Summary / print</button>
+    ${stageStrip(c)}
+    <div class="row wrap hero-foot">
+      ${dbox('receivedDate', 'Received')}${dbox('dueDate', 'Due')}${dbox('courtDate', 'Court', 14)}
       <span class="grow"></span>
-      ${ro ? '' : `<button class="btn sm danger ghost" data-action="delete-case">${icon('trash')}Delete</button>
+      <button class="btn sm" data-action="open-folder">${icon('folder')}Case folder</button>
+      <button class="btn sm" data-action="summary">${icon('print')}Summary / print</button>
+      ${ro ? '' : `<button class="btn sm danger ghost" data-action="delete-case" title="Move to trash">${icon('trash')}</button>
       <button class="btn sm primary" data-action="archive-case">${icon('archive')}Close &amp; archive</button>`}
     </div>
   </div>
   <div class="tabs">
-    ${[['overview', 'Overview'], ['devices', 'Devices', (c.devices || []).length], ['tasks', 'Case tasks', nOpen], ['log', 'Case Log', S.log.length]]
+    ${[['overview', 'Devices', activeDevs(c).length + (devs.length !== activeDevs(c).length ? ` / ${devs.length}` : '')], ['details', 'Case details'], ['log', 'Case log', S.log.length]]
       .map(([k, l, n]) => `<a class="tab ${tab === k ? 'on' : ''}" href="${base}/${k}">${l}${n !== undefined ? `<span class="c">${n}</span>` : ''}</a>`).join('')}
   </div>`;
 
-  const body = { overview: caseOverview, devices: caseDevices, tasks: caseTasks, log: caseLog }[tab] || caseOverview;
+  const body = { overview: caseDevices, details: caseDetails, log: caseLog }[tab];
   return hero + body(c, ro);
 }
 
-function caseOverview(c, ro) {
+// how many of this case's devices sit in each stage; click a stage to filter the list
+function stageStrip(c) {
+  const act = activeDevs(c);
+  const rel = (c.devices || []).filter(devReleased).length;
+  const f = S.devFilter || 'active';
+  return `<div class="sstrip">${S.meta.stages.map((st, i) => {
+    const ds = act.filter((d) => devStage(d) === st.key);
+    return `<button class="ss ${ds.length ? 'has' : ''} ${f === 'st:' + st.key ? 'on' : ''} st-${st.key}" data-action="dev-filter" data-val="${f === 'st:' + st.key ? 'active' : 'st:' + st.key}">
+      <div class="ss-n">${ds.length}</div><div class="ss-l">${esc(st.label)}</div>
+      <div class="ss-items">${ds.slice(0, 5).map((d) => `<span>${esc(d.item ? '#' + d.item : devName(d))}</span>`).join('')}${ds.length > 5 ? `<span>+${ds.length - 5}</span>` : ''}</div></button>`;
+  }).join('<i class="ss-arrow"></i>')}
+    <button class="ss rel ${rel ? 'has' : ''} ${f === 'released' ? 'on' : ''}" data-action="dev-filter" data-val="${f === 'released' ? 'active' : 'released'}"><div class="ss-n">${rel}</div><div class="ss-l">Released</div><div class="ss-items"></div></button>
+  </div>`;
+}
+
+function caseDetails(c, ro) {
   const dis = ro ? 'disabled' : '';
   const f = (key, label, ph = '', list = '') => `<div class="field"><label>${label}</label><input class="input" value="${esc(c[key])}" placeholder="${esc(ph)}" data-field="${key}" data-fk="f-${key}" ${list ? `list="${list}"` : ''} ${dis}></div>`;
   const devTools = (c.devices || []).flatMap((d) => d.tools || []).filter((t) => !(c.tools || []).includes(t));
-  const ot = sortTasks(caseOpenTasks(c));
-  const devs = (c.devices || []).slice().sort((a, b) => cmpKeys(devSortKey(c, a), devSortKey(c, b)));
-  const benchN = devs.filter((d) => d.bench).length, doneN = devs.filter((d) => DONE_DEV.includes(d.status)).length;
-  const showDevs = devs.filter((d) => d.bench || devOpenTasks(d).length).slice(0, 8);
   return `<div class="case-grid">
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
       <div class="card"><div class="card-head"><h3>Case Information</h3></div>
@@ -724,31 +770,18 @@ function caseOverview(c, ro) {
           ${f('caseAgent', 'Case agent / requestor', 'Name')}${f('agentContact', 'Agent contact', 'Phone / email')}
           ${f('offense', 'Offense / case type', 'e.g. CSAM, Homicide, Fraud')}
           <div class="field"><label>Tags</label>${chipsInput('tags', c.tags, 'dl-tags', ro, 'Add tag + Enter')}</div>
-        </div></div>
-      <div class="card"><div class="card-head"><h3>Legal Authority</h3><span class="hint">Deadline is tracked in the date strip above</span></div>
-        <div class="grid2">
-          <div class="field"><label>Type</label><select class="input" data-field="legalAuthority" ${dis}><option value="">—</option>
+          <div class="field"><label>Legal authority</label><select class="input" data-field="legalAuthority" ${dis}><option value="">—</option>
             ${S.meta.legalTypes.map((t) => `<option ${c.legalAuthority === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
-          ${f('authorityRef', 'Reference', 'Warrant #, signing judge, consent form…')}
+          ${f('authorityRef', 'Warrant # / reference', 'Warrant #, signing judge, consent form…')}
         </div></div>
-      <div class="card"><div class="card-head"><h3>Tools Used</h3><span class="hint">Case-level. Tools logged on devices roll up automatically.</span></div>
+      <div class="card"><div class="card-head"><h3>Tools Used</h3><span class="hint">Tools logged when you image or process a device roll up here.</span></div>
         ${chipsInput('tools', c.tools, 'dl-tools', ro, 'Add tool + Enter')}
         ${devTools.length ? `<div class="row wrap" style="margin-top:10px;gap:6px"><span class="muted" style="font-size:12px">From devices:</span>${[...new Set(devTools)].map((t) => `<span class="pill accent">${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
-      <div class="card"><div class="card-head"><h3>Working Notes</h3><span class="hint">Scratchpad — edits are noted in the log. Use the Case Log for formal, timestamped entries.</span></div>
-        <textarea class="input" rows="9" data-field="notes" data-fk="f-notes" placeholder="Passcodes tried, what the agent is looking for, keywords, timeline notes…" ${dis}>${esc(c.notes)}</textarea></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
-      <div class="card"><div class="card-head"><h3>Case Tasks</h3><span class="hint">case-level</span><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/tasks">All →</a></span></div>
-        ${ro ? '' : addTaskForm(true)}
-        ${ot.map((t) => taskRow(t, c, false, ro)).join('') || '<div class="empty" style="padding:14px">No open tasks.</div>'}</div>
-      <div class="card"><div class="card-head"><h3>Devices</h3><span class="hint">${devs.length} total · ${benchN} on bench · ${doneN} done</span><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/devices">All →</a></span></div>
-        ${showDevs.map((d) => { const nt = sortTasks(devOpenTasks(d))[0]; return `<div class="task-row" style="cursor:pointer;align-items:center" data-action="open-device" data-id="${c.id}" data-dev="${d.id}">
-          <span style="color:${d.bench ? 'var(--p-high)' : 'var(--accent)'};display:flex">${d.bench ? '⚡' : icon(deviceIcon(d.type)).replace('<svg', '<svg width="18" height="18"')}</span>
-          <div class="txt"><b>${esc(devName(d))}</b> <span class="muted">${esc(d.makeModel || '')}</span>${nt ? `<div class="faint" style="font-size:12px">Next: ${esc(nt.text)}</div>` : ''}</div>
-          <span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`; }).join('')
-          || `<div class="empty" style="padding:14px">${devs.length ? 'Nothing on the bench or in progress. Open the Devices tab to start one.' : 'No devices yet.'}</div>`}
-        ${ro ? '' : `<button class="btn sm" style="margin-top:8px" data-action="add-device">${icon('plus')}Add device</button>`}</div>
+      <div class="card"><div class="card-head"><h3>Working Notes</h3><span class="hint">Scratchpad (not logged)</span></div>
+        <textarea class="input" rows="10" data-field="notes" data-fk="f-notes" placeholder="What the prosecutor / agent needs, keywords, passcodes tried, timeline notes…" ${dis}>${esc(c.notes)}</textarea></div>
       <div class="card"><div class="card-head"><h3>Recent Activity</h3><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/log">Full log →</a></span></div>
         ${ro ? '' : noteComposer(true)}
         ${S.log.slice(-6).reverse().map((l) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
@@ -757,15 +790,7 @@ function caseOverview(c, ro) {
     </div>
   </div>`;
 }
-const devPillCls = (s) => ({ analyzed: 'ok', returned: 'ok', unable: 'bad', acquiring: 'warn', processing: 'warn', acquired: 'accent' }[s] || '');
 
-function addTaskForm(compact) {
-  return `<form class="row" style="margin-bottom:10px;gap:6px" data-form="add-task">
-    <input class="input" name="text" placeholder="Add a task…" data-fk="new-task${compact ? '-c' : ''}" required>
-    ${compact ? '' : `<input class="input" type="date" name="due" style="width:160px" title="Due date">
-    <label class="btn" title="Flag as important" style="gap:5px"><input type="checkbox" name="flag" style="accent-color:var(--p-critical)">⚑</label>`}
-    <button class="btn primary" type="submit">${icon('plus')}</button></form>`;
-}
 function noteComposer(compact) {
   return `<form data-form="add-note" style="margin-bottom:12px">
     <textarea class="input" name="text" rows="${compact ? 2 : 3}" placeholder="Add a log entry… (Ctrl+Enter to save)" data-fk="note${compact ? '-c' : ''}" style="min-height:${compact ? 56 : 80}px"></textarea>
@@ -773,10 +798,10 @@ function noteComposer(compact) {
     <button class="btn sm primary" type="submit">${icon('note')}Add entry</button></div></form>`;
 }
 
-// Devices are worked one at a time: each has its own tasks, priority, due date and an "on my bench" flag.
+// ---- devices: the heart of a case
 function devSortKey(c, d) {
-  const nd = devOpenTasks(d).map((t) => daysUntil(t.due)).concat([daysUntil(d.due)]).filter((x) => x !== null);
-  return [d.bench ? 0 : 1, DONE_DEV.includes(d.status) ? 1 : 0, -(PRIO_W[devPrio(c, d)] ?? 30), nd.length ? Math.min(...nd) : 9999, String(d.item || '').padStart(6, '0')];
+  const q = devQItem(c, d, 0);
+  return [d.notRequested ? 2 : devReleased(d) ? 1 : 0, q.due !== null && q.due < 0 ? 0 : 1, d.bench ? 0 : 1, q.due ?? 9999, -stageIdx(devStage(d)), -(PRIO_W[devPrio(c, d)] ?? 30), String(d.item || '').padStart(6, '0')];
 }
 const cmpKeys = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return 0; };
 function devMatches(d, q) {
@@ -785,46 +810,49 @@ function devMatches(d, q) {
 }
 function caseDevices(c, ro) {
   const devs = c.devices || [];
-  const f = S.devFilter || 'all', q = (S.devQ || '').trim().toLowerCase();
-  const isDone = (d) => DONE_DEV.includes(d.status);
+  const f = S.devFilter || 'active', q = (S.devQ || '').trim().toLowerCase();
   const groups = {
+    active: devActive,
+    bench: (d) => devActive(d) && d.bench,
+    released: devReleased,
+    notreq: (d) => !!d.notRequested,
     all: () => true,
-    bench: (d) => d.bench,
-    open: (d) => !isDone(d) && devOpenTasks(d).length,
-    idle: (d) => !isDone(d) && !devOpenTasks(d).length,
-    done: isDone,
   };
+  const pick = f.startsWith('st:') ? (d) => devActive(d) && devStage(d) === f.slice(3) : groups[f] || groups.active;
   const n = Object.fromEntries(Object.entries(groups).map(([k, fn]) => [k, devs.filter(fn).length]));
-  const list = devs.filter(groups[f] || groups.all).filter((d) => devMatches(d, q)).sort((a, b) => cmpKeys(devSortKey(c, a), devSortKey(c, b)));
-  const segs = [['all', 'All'], ['bench', '⚡ On bench'], ['open', 'Open work'], ['idle', 'Not started'], ['done', 'Done']];
+  const list = devs.filter(pick).filter((d) => devMatches(d, q)).sort((a, b) => cmpKeys(devSortKey(c, a), devSortKey(c, b)));
+  const segs = [['active', 'Working'], ['bench', '⚡ On bench'], ['notreq', 'Not requested'], ['released', 'Released'], ['all', 'All']];
   const head = `<div class="dv-head">
       <div class="seg">${segs.map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-action="dev-filter" data-val="${k}">${l}<span class="c">${n[k]}</span></button>`).join('')}</div>
+      ${f.startsWith('st:') ? `<span class="pill accent">${esc(stageLabel(f.slice(3)))} <span style="cursor:pointer" data-action="dev-filter" data-val="active">✕</span></span>` : ''}
       <div class="dv-search">${icon('search')}<input class="input" placeholder="Find item #, model, serial…" value="${esc(S.devQ || '')}" data-devq data-fk="devq"></div>
       <span class="grow"></span>
-      ${devs.length ? `<button class="btn sm ghost" data-action="toggle-emap">${S.showEmap ? 'Hide' : 'Show'} evidence map</button>` : ''}
       ${ro ? '' : `<button class="btn primary" data-action="add-device">${icon('plus')}Add device</button>`}</div>`;
   if (!devs.length) return head + `<div class="card empty" style="padding:50px"><div class="big">📱</div>No devices logged yet.${ro ? '' : `<div style="margin-top:14px"><button class="btn primary" data-action="add-device">${icon('plus')}Add the first device</button></div>`}</div>`;
-  return head
-    + (S.showEmap ? `<div class="card hud" style="margin-bottom:16px;padding:10px 18px"><div class="card-head" style="margin:6px 0 0"><h3>Evidence Map</h3><span class="hint">click an item to open it</span></div>${evidenceGraph(c, ro)}</div>` : '')
-    + `<div class="dv-list">${list.map((d) => devRow(c, d, ro)).join('') || `<div class="empty" style="padding:30px">No devices match.</div>`}</div>`;
+  const nrHint = f === 'active' && n.notreq ? `<div class="dv-nr" data-action="dev-filter" data-val="notreq">${n.notreq} device${n.notreq > 1 ? 's' : ''} not requested for exam — kept here, off your queue. <b>Show →</b></div>` : '';
+  const empty = { active: n.notreq ? 'Nothing being worked. Request a device for exam to start it.' : 'Every device is released.', bench: 'Nothing on your bench. Tap ⚡ on a device you are working.', notreq: 'All devices are requested for exam.', released: 'No devices released yet.' }[f] || 'No devices match.';
+  return head + `<div class="dv-list">${list.map((d) => devRow(c, d, ro)).join('') || `<div class="empty" style="padding:30px">${q ? 'No devices match.' : empty}</div>`}</div>` + nrHint;
 }
 function devRow(c, d, ro) {
   const open = S.devOpen === d.id;
-  const pr = devPrio(c, d);
-  const all = devTasks(d), ot = sortTasks(devOpenTasks(d)), done = all.length - ot.length;
-  const nt = ot[0], ntd = nt && nt.due ? daysUntil(nt.due) : null, dd = daysUntil(d.due);
-  const isDone = DONE_DEV.includes(d.status);
-  return `<div class="dv ${open ? 'open' : ''} ${d.bench ? 'bench' : ''} ${isDone ? 'finished' : ''}" style="--pc:var(--p-${pr})">
+  const pr = devPrio(c, d), st = devStage(d);
+  const dd = daysUntil(d.due), act = devActive(d);
+  const todo = sortTasks(devOpenTasks(d))[0];
+  const last = (d.milestones || []).slice(-1)[0];
+  let mid;
+  if (d.notRequested) mid = `<span class="faint">Not requested for exam</span>`;
+  else if (devReleased(d)) mid = `<span class="ok-t">✓ ${esc(last ? msText(last) : 'Released')}</span>`;
+  else mid = `<span class="faint">Next</span> ${esc(STAGE_NEXT[st].short)}${todo ? ` <span class="muted">· ${todo.flag ? '⚑ ' : ''}${esc(todo.text)}</span>` : ''}`;
+  return `<div class="dv ${open ? 'open' : ''} ${d.bench && act ? 'bench' : ''} ${act ? '' : 'finished'}" style="--pc:var(--p-${pr})">
     <div class="dv-row" data-action="dev-expand" data-dev="${d.id}">
-      <button class="dv-bench ${d.bench ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-bench" data-dev="${d.id}"`} title="${d.bench ? 'On my bench — click to take off' : 'Put on my bench (working on it now)'}">⚡</button>
+      ${act ? `<button class="dv-bench ${d.bench ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-bench" data-dev="${d.id}"`} title="${d.bench ? 'On my bench — click to take off' : 'Put on my bench (working on it now)'}">⚡</button>` : '<span></span>'}
       <span class="dv-ico">${icon(deviceIcon(d.type))}</span>
       <div class="dv-id"><b>${esc(devName(d))}</b><span>${esc(devDesc(d) || d.type || '')}</span></div>
-      <div class="dv-next">${nt ? `<span class="faint">Next</span> ${nt.flag ? '<span class="flag">⚑</span>' : ''}${esc(nt.text)}${ntd !== null ? ` <span class="pill ${dueClass(ntd, 3)}">${ntd < 0 ? `${-ntd}d over` : rel(ntd)}</span>` : ''}`
-        : `<span class="faint">${isDone ? 'Complete' : all.length ? 'All tasks done' : 'No tasks yet'}</span>`}</div>
-      <div class="dv-due">${dd !== null && !isDone ? `<span class="pill ${dueClass(dd, 3)}">Due ${dd < 0 ? `${-dd}d ago` : rel(dd)}</span>` : ''}</div>
-      <div class="dv-prog" title="${done} of ${all.length} tasks done"><i style="width:${all.length ? (done / all.length) * 100 : 0}%"></i><span>${done}/${all.length}</span></div>
+      <div class="dv-stage">${devPipe(d)}${devStPill(d)}</div>
+      <div class="dv-next">${mid}</div>
+      <div class="dv-due">${dd !== null && act ? `<span class="pill ${dueClass(dd, 3)}">Due ${dd < 0 ? `${-dd}d ago` : rel(dd)}</span>` : ''}</div>
       <span class="pill p-${pr} dv-pr"><span class="dot"></span>${esc(prioLabel(pr))}</span>
-      <span class="pill ${devPillCls(d.status)} dv-st">${esc(devStatusLabel(d.status))}</span>
+      <div class="dv-act">${ro ? '' : d.notRequested ? `<button class="btn sm" data-action="dev-request" data-dev="${d.id}">Request for exam</button>` : act ? msBtn(c, d, 'sm primary') : ''}</div>
       <span class="dv-chev">${open ? '▾' : '▸'}</span>
     </div>
     ${open ? devBody(c, d, ro) : ''}
@@ -834,51 +862,36 @@ function devBody(c, d, ro) {
   const dis = ro ? 'disabled' : '';
   const ot = sortTasks(devOpenTasks(d));
   const doneT = devTasks(d).filter((t) => t.done).map((t) => ({ ...t, _dev: d.id })).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
-  const have = new Set(devTasks(d).map((t) => t.text.toLowerCase()));
-  const presets = (S.settings.deviceTaskPresets || []).filter((p) => !have.has(p.toLowerCase()));
+  const ms = (d.milestones || []).slice().reverse();
   const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', d.lockState], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
     .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Hash' || k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
   return `<div class="dv-body">
     <div class="dv-tasks">
-      <div class="section-title">Tasks for ${esc(devName(d))}</div>
+      <div class="section-title">History</div>
+      <div class="ms-list">${ms.map((m) => `<div class="ms"><i class="st-${m.stage === 'move' ? 'nr' : m.stage}"></i><div><div>${esc(msText(m))}</div><div class="faint">${esc(fmtAt(m.at))}</div></div></div>`).join('')
+        || `<div class="faint" style="font-size:13px;padding:2px 0 8px">Nothing logged yet.${devActive(d) && !ro ? ` Press <b>${esc(STAGE_NEXT[devStage(d)].btn)}</b> when it's done.` : ''}</div>`}</div>
+      <div class="section-title" style="margin-top:14px">Notes &amp; to-dos <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">— optional, not logged</span></div>
       ${ro ? '' : `<form class="row" style="gap:6px;margin-bottom:8px" data-form="add-task" data-dev="${d.id}">
-        <input class="input" name="text" placeholder="Add a task for this device…" data-fk="dt-${d.id}" required>
-        <input class="input" type="date" name="due" style="width:150px" title="Due date">
-        <label class="btn" title="Flag as important" style="gap:5px"><input type="checkbox" name="flag" style="accent-color:var(--p-critical)">⚑</label>
-        <button class="btn primary" type="submit">${icon('plus')}</button></form>
-      ${presets.length ? `<div class="dv-presets"><span class="faint">Quick add:</span>${presets.map((p) => `<button class="chip-btn" data-action="dev-preset" data-dev="${d.id}" data-val="${esc(p)}">+ ${esc(p)}</button>`).join('')}</div>` : ''}`}
-      ${ot.map((t) => taskRow(t, c, false, ro, false)).join('') || `<div class="faint" style="padding:10px 2px;font-size:13px">No open tasks for this device.</div>`}
-      ${doneT.length ? `<div class="section-title" style="margin-top:12px">Done · ${doneT.length}</div>${doneT.map((t) => taskRow(t, c, false, ro, false)).join('')}` : ''}
+        <input class="input" name="text" placeholder="e.g. Get passcode from detective…" data-fk="dt-${d.id}" required>
+        <input class="input" type="date" name="due" style="width:150px" title="Due date (optional)">
+        <button class="btn primary" type="submit">${icon('plus')}</button></form>`}
+      ${ot.map((t) => taskRow(t, c, false, ro, false)).join('')}
+      ${doneT.length ? `<div class="faint" style="font-size:12px;margin:8px 0 2px">Done · ${doneT.length}</div>${doneT.map((t) => taskRow(t, c, false, ro, false)).join('')}` : ''}
     </div>
     <div class="dv-side">
       <div class="field"><label>Priority</label><div class="seg prio">${S.meta.priorities.map((p) => `<button class="p-${p.key} ${devPrio(c, d) === p.key ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-prio" data-dev="${d.id}" data-val="${p.key}"`}>${esc(p.label)}</button>`).join('')}</div>
         ${!d.priority ? '<span class="faint" style="font-size:11.5px">Following the case priority</span>' : ''}</div>
       <div class="grid2" style="gap:10px">
         <div class="field"><label>Device due date</label><input class="input" type="date" value="${esc(d.due || '')}" data-devfield="due" data-dev="${d.id}" data-fk="dd-${d.id}" ${dis}></div>
-        <div class="field"><label>Status</label><select class="input" data-devfield="status" data-dev="${d.id}" ${dis}>${S.meta.deviceStatuses.map((o) => `<option value="${o.key}" ${(d.status || 'received') === o.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>
+        <div class="field"><label>Stage</label><select class="input" data-devstage data-dev="${d.id}" ${dis || (d.notRequested ? 'disabled' : '')}>${S.meta.stages.concat([{ key: 'released', label: 'Released' }]).map((o) => `<option value="${o.key}" ${devStage(d) === o.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>
       </div>
       ${kv ? `<div class="kv" style="margin-top:4px">${kv}</div>` : ''}
       ${d.notes ? `<div class="muted" style="font-size:12.5px;margin-top:8px;white-space:pre-wrap">${esc(d.notes)}</div>` : ''}
-      <div class="row" style="margin-top:12px;gap:8px">
+      <div class="row wrap" style="margin-top:12px;gap:8px">
         <button class="btn sm" data-action="edit-device" data-dev="${d.id}">${icon('edit')}${ro ? 'View details' : 'Edit details'}</button>
-        ${ro ? '' : `<button class="btn sm ${d.bench ? 'primary' : ''}" data-action="dev-bench" data-dev="${d.id}">⚡ ${d.bench ? 'On my bench' : 'Put on bench'}</button>`}
+        ${ro ? '' : `<button class="btn sm ghost" data-action="dev-request" data-dev="${d.id}">${d.notRequested ? 'Request for exam' : 'Mark not requested'}</button>`}
       </div>
     </div>
-  </div>`;
-}
-
-function caseTasks(c, ro) {
-  const open = sortTasks(caseOpenTasks(c));
-  const done = (c.tasks || []).filter((t) => t.done).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
-  const devOpen = (c.devices || []).reduce((n, d) => n + devOpenTasks(d).length, 0);
-  return `<div class="card" style="max-width:900px">
-    <div class="muted" style="font-size:12.5px;margin-bottom:12px">Case-level work — legal, report, review, delivery. Device work lives on each device${devOpen ? ` (<a href="#/${ro ? 'archived' : 'case'}/${c.id}/devices">${devOpen} open device task${devOpen > 1 ? 's' : ''} →</a>)` : ''}.</div>
-    ${ro ? '' : `<div class="row" style="gap:8px;align-items:flex-start"><div class="grow">${addTaskForm(false)}</div>
-      <button class="btn" data-action="add-template" title="Adds your case checklist from Settings">${icon('list')}Add case checklist</button></div>`}
-    <div class="section-title" style="margin-top:6px">Open · ${open.length}</div>
-    ${open.map((t) => taskRow(t, c, false, ro)).join('') || '<div class="empty" style="padding:14px">All tasks done.</div>'}
-    ${done.length ? `<div class="section-title" style="margin-top:18px;cursor:pointer" data-action="toggle-done">${S.showDone ? '▾' : '▸'} Completed · ${done.length}</div>
-      ${S.showDone ? done.map((t) => taskRow(t, c, false, ro)).join('') : ''}` : ''}
   </div>`;
 }
 
@@ -934,13 +947,10 @@ async function saveDevice(c, devId, patch) {
   Object.assign(d, patch);
   return saveCase(c.id, { devices });
 }
-function templateTasks() {
-  return (S.settings.taskTemplate || []).filter(Boolean).map((text) => ({ id: uid(), text, done: false, created: new Date().toISOString() }));
-}
 
 // ---------------------------------------------------------------------------- modals
-function openModal({ title, body, foot, size = '', onSubmit, state }) {
-  S.modal = { onSubmit, state: state || {} };
+function openModal({ title, body, foot, size = '', onSubmit, state, onCancel }) {
+  S.modal = { onSubmit, state: state || {}, onCancel };
   $('#modalRoot').innerHTML = `<div class="modal-bg" data-action="modal-bg"><form class="modal ${size}" data-form="modal" autocomplete="off">
     <div class="modal-head"><h2>${title}</h2><span class="grow"></span><button type="button" class="btn icon ghost" data-action="close-modal">${icon('x')}</button></div>
     <div class="modal-body">${body}</div>
@@ -983,34 +993,34 @@ function newCaseModal() {
       <div class="field"><label>Received</label><input class="input" type="date" name="receivedDate" value="${isoDay(todayD())}"></div>
       <div class="field"><label>Due date</label><input class="input" type="date" name="dueDate"></div>
       <div class="field"><label>Legal authority</label><select class="input" name="legalAuthority"><option value="">—</option>${S.meta.legalTypes.map((t) => `<option>${esc(t)}</option>`).join('')}</select></div>
-      <div class="field"><label>Legal deadline <span class="faint" style="text-transform:none;letter-spacing:0">(e.g. warrant execution)</span></label><input class="input" type="date" name="authorityExpires"></div>
-      <label class="span2 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="template" checked style="accent-color:var(--accent)"> Add my case checklist (${(S.settings.taskTemplate || []).length} case-level tasks — edit in Settings)</label>
-    </div>`,
+      <div class="field"><label>Warrant # / reference</label><input class="input" name="authorityRef"></div>
+    </div>
+    <div class="faint" style="font-size:12.5px;margin-top:12px">Next you'll add the devices. Each one is worked and logged on its own.</div>`,
     foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${icon('plus')}Create case</button>`,
     onSubmit: async (fd) => {
       const data = Object.fromEntries(fd.entries());
-      const useTpl = !!data.template; delete data.template;
-      if (useTpl) data.tasks = templateTasks();
       if (!data.title && !data.localCaseNo && !data.agencyCaseNo) { toast('Give it at least a title or a case number.', true); return; }
       const c = await api('POST', 'cases', data);
       closeModal();
       S.cases.push(c);
       toast('Case created');
       location.hash = `#/case/${c.id}/overview`;
+      setTimeout(() => deviceModal(null), 350);
     },
   });
 }
 
-function deviceModal(devId) {
+function deviceModal(devId, carry) {
   const c = S.current; const ro = isArchived(c);
-  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), status: 'received', tools: [], tasks: [], lockState: 'Unknown' };
+  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), stage: 'intake', tools: [], tasks: [], milestones: [], lockState: 'Unknown', ...(carry || {}) };
   if (!d) return;
   const v = (k) => esc(d[k] || '');
   const dis = ro ? 'disabled' : '';
   const sel = (name, opts, cur) => `<select class="input" name="${name}" ${dis}>${opts.map((o) => typeof o === 'string' ? `<option ${cur === o ? 'selected' : ''}>${esc(o)}</option>` : `<option value="${o.key}" ${cur === o.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
-  const nextItem = (c.devices || []).length + 1;
+  const nums = (c.devices || []).map((x) => parseInt(x.item, 10)).filter((x) => !isNaN(x));
+  const nextItem = nums.length ? Math.max(...nums) + 1 : 1;
   openModal({
-    title: devId ? `Device — ${esc(d.item ? 'Item ' + d.item : d.type || '')}` : 'Add Device',
+    title: devId ? `Device — ${esc(devName(d))}` : 'Add Device',
     state: { tools: d.tools || [] },
     body: `<div class="grid3">
       <div class="field"><label>Evidence item #</label><input class="input" name="item" value="${devId ? v('item') : nextItem}" ${dis} autofocus></div>
@@ -1019,27 +1029,99 @@ function deviceModal(devId) {
       <div class="field"><label>Serial / IMEI</label><input class="input mono" name="serial" value="${v('serial')}" ${dis}></div>
       <div class="field"><label>Owner / source</label><input class="input" name="owner" value="${v('owner')}" ${dis} placeholder="Suspect, victim, location…"></div>
       <div class="field"><label>Capacity</label><input class="input" name="storage" value="${v('storage')}" ${dis} placeholder="256 GB"></div>
-      <div class="field"><label>Status</label>${sel('status', S.meta.deviceStatuses, d.status)}</div>
+      <div class="field"><label>Lock state</label>${sel('lockState', S.meta.lockStates, d.lockState)}</div>
       <div class="field"><label>Priority</label>${sel('priority', [{ key: '', label: `Same as case (${prioLabel(c.priority)})` }].concat(S.meta.priorities), d.priority || '')}</div>
       <div class="field"><label>Device due date</label><input class="input" type="date" name="due" value="${v('due')}" ${dis}></div>
-      <div class="field"><label>Lock state</label>${sel('lockState', S.meta.lockStates, d.lockState)}</div>
-      <div class="field"><label>Acquisition type</label>${sel('acquisition', [''].concat(S.meta.acqTypes), d.acquisition)}</div>
-      <div class="field span3"><label>Tools used on this device</label>${chipsInput('tools', d.tools, 'dl-tools', ro, 'Add tool + Enter')}</div>
-      <div class="field span3"><label>Hash value(s)</label><input class="input mono" name="hash" value="${v('hash')}" ${dis} placeholder="SHA-256 / MD5 of extraction or image"></div>
-      <div class="field span3"><label>Notes</label><textarea class="input" name="notes" rows="3" ${dis} placeholder="Condition, damage, SIM/SD present, passcode attempts…">${v('notes')}</textarea></div>
+      ${devId ? `<div class="field"><label>Acquisition type</label>${sel('acquisition', [''].concat(S.meta.acqTypes), d.acquisition)}</div>
+      <div class="field span2"><label>Hash value(s)</label><input class="input mono" name="hash" value="${v('hash')}" ${dis} placeholder="SHA-256 / MD5 of extraction or image"></div>
+      <div class="field span3"><label>Tools used on this device</label>${chipsInput('tools', d.tools, 'dl-tools', ro, 'Add tool + Enter')}</div>` : ''}
+      <div class="field span3"><label>Notes</label><textarea class="input" name="notes" rows="2" ${dis} placeholder="Condition, damage, SIM/SD present, passcode attempts…">${v('notes')}</textarea></div>
+      ${devId ? '' : `<label class="span3 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="requested" ${d.notRequested ? '' : 'checked'} style="accent-color:var(--accent)"> <span><b>Requested for exam</b> <span class="muted">— untick for items you're holding but not examining (kept in the case, off your queue)</span></span></label>`}
     </div>`,
     foot: ro ? `<button type="button" class="btn" data-action="close-modal">Close</button>` :
       `${devId ? `<button type="button" class="btn danger ghost" data-action="delete-device" data-dev="${d.id}" style="margin-right:auto">${icon('trash')}Remove device</button>` : ''}
-       <button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${devId ? 'Save device' : 'Add device'}</button>`,
-    onSubmit: async (fd) => {
+       <button type="button" class="btn" data-action="close-modal">Cancel</button>
+       ${devId ? '' : `<button type="submit" class="btn" name="again" value="1">Save &amp; add another</button>`}
+       <button type="submit" class="btn primary">${devId ? 'Save device' : 'Add device'}</button>`,
+    onSubmit: async (fd, again) => {
       if (ro) return closeModal();
-      const nd = { ...d, ...Object.fromEntries(fd.entries()), tools: S.modal.state.tools };
+      const data = Object.fromEntries(fd.entries());
+      const requested = !!data.requested; delete data.requested;
+      const nd = { ...d, ...data, tools: S.modal.state.tools };
+      if (!devId) nd.notRequested = !requested;
       const devices = clone(c.devices || []);
       const i = devices.findIndex((x) => x.id === nd.id);
-      if (i >= 0) devices[i] = nd; else { devices.push(nd); S.devOpen = nd.id; }
+      if (i >= 0) devices[i] = nd; else { devices.push(nd); if (!again) S.devOpen = nd.id; }
       closeModal();
       await saveCase(c.id, { devices });
-      toast(devId ? 'Device updated' : 'Device added');
+      toast(devId ? 'Device updated' : `${devName(nd)} added`);
+      // keep the type / owner / priority for the next one: handy when logging a stack of items
+      if (again) deviceModal(null, { type: nd.type, owner: nd.owner, priority: nd.priority, notRequested: nd.notRequested });
+    },
+  });
+}
+
+// completing a device's current stage: one dialog, one clean log line
+const nowLocal = () => { const n = new Date(); n.setMinutes(n.getMinutes() - n.getTimezoneOffset()); return n.toISOString().slice(0, 16); };
+function milestoneModal(caseId, devId) {
+  const c = getCase(caseId), d = c && findDev(c, devId); if (!d || !devActive(d)) return;
+  const st = devStage(d), cfg = STAGE_NEXT[st], to = nextStageKey(st);
+  const fieldsBy = {
+    acquisition: `<div class="field"><label>Tool</label><input class="input" name="tool" list="dl-tools" placeholder="GrayKey, Cellebrite UFED, FTK Imager…" autofocus></div>
+      <div class="field"><label>Acquisition type</label><select class="input" name="acq">${[''].concat(S.meta.acqTypes).map((o) => `<option ${d.acquisition === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>
+      <div class="field span2"><label>Hash (optional)</label><input class="input mono" name="hash" placeholder="SHA-256 / MD5"></div>`,
+    processing: `<div class="field span2"><label>Processed with</label><input class="input" name="tool" list="dl-tools" placeholder="Magnet AXIOM, Physical Analyzer…" autofocus></div>`,
+    reporting: `<div class="field span2"><label>Provided to</label><input class="input" name="to" value="${esc(c.caseAgent || '')}" placeholder="Detective / prosecutor" autofocus></div>`,
+    return: `<div class="field span2"><label>How</label><div class="row" style="gap:16px">
+        <label class="row" style="gap:6px;cursor:pointer"><input type="radio" name="method" value="returned" checked> Returned to…</label>
+        <label class="row" style="gap:6px;cursor:pointer"><input type="radio" name="method" value="booked"> Booked into property</label></div></div>
+      <div class="field span2"><label>To whom / where</label><input class="input" name="to" value="${esc(c.caseAgent || '')}" placeholder="Det. Park · or property locker / bag #" autofocus></div>`,
+  };
+  openModal({
+    title: `${esc(cfg.verb)} — ${esc(devName(d))}`, size: 'sm',
+    body: `<div class="ms-head">${icon(deviceIcon(d.type))}<div><b>${esc(devDesc(d) || d.type || devName(d))}</b><div class="muted" style="font-size:12px">${caseLabel(c, 'sm')}</div></div>
+        <span class="grow"></span><span class="ms-move">${devStPill(d)} → <span class="pill stp st-${to}">${esc(stageLabel(to))}</span></span></div>
+      <div class="grid2" style="margin-top:12px">
+        ${fieldsBy[st] || ''}
+        <div class="field span2"><label>Date &amp; time</label><input class="input" type="datetime-local" name="at" value="${nowLocal()}" required ${fieldsBy[st] ? '' : 'autofocus'}></div>
+        <div class="field span2"><label>Note (optional)</label><input class="input" name="note" placeholder="${st === 'analysis' ? 'e.g. Chats & photos tagged; parsed data exported' : 'Anything worth noting'}"></div>
+      </div>
+      <div class="faint" style="font-size:12px;margin-top:10px">Writes one line to the case log.</div>`,
+    foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${icon('check')}${esc(cfg.btn)}</button>`,
+    onSubmit: async (fd) => {
+      const f = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
+      const m = { id: uid(), stage: st, ...f };
+      const patch = { stage: to, milestones: [...(d.milestones || []), m] };
+      if (f.tool && !(d.tools || []).includes(f.tool)) patch.tools = [...(d.tools || []), f.tool];
+      if (f.acq) patch.acquisition = f.acq;
+      if (f.hash) patch.hash = f.hash;
+      if (to === 'released') patch.bench = false;
+      if (st === 'intake' && !d.bench && !activeDevs(c).some((x) => x.bench)) patch.bench = true; // starting work = it's on your bench
+      closeModal();
+      await saveDevice(c, d.id, patch);
+      toast(`✓ ${devName(d)} — ${cfg.verb.toLowerCase()}${to === 'released' ? '' : ` · now in ${stageLabel(to)}`}`);
+    },
+  });
+}
+function moveModal(caseId, devId, target) {
+  const c = getCase(caseId), d = c && findDev(c, devId); if (!d) return;
+  openModal({
+    title: `Move ${esc(devName(d))}`, size: 'sm',
+    body: `<div class="ms-head">${icon(deviceIcon(d.type))}<div><b>${esc(devDesc(d) || d.type || devName(d))}</b><div class="muted" style="font-size:12px">${caseLabel(c, 'sm')}</div></div></div>
+      <div class="grid2" style="margin-top:12px">
+        <div class="field span2"><label>Move from ${esc(devStageLabel(d))} to</label><select class="input" name="to">${S.meta.stages.concat([{ key: 'released', label: 'Released' }]).map((o) => `<option value="${o.key}" ${o.key === target ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>
+        <div class="field span2"><label>Date &amp; time</label><input class="input" type="datetime-local" name="at" value="${nowLocal()}"></div>
+        <div class="field span2"><label>Reason / note</label><input class="input" name="note" placeholder="e.g. Re-image needed · skipped processing (manual review)" autofocus></div>
+      </div>
+      <div class="faint" style="font-size:12px;margin-top:10px">Tip: to log a step properly (tool, who got the data…), use the <b>✓</b> button instead.</div>`,
+    foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Move</button>`,
+    onCancel: () => render(),
+    onSubmit: async (fd) => {
+      const to = fd.get('to'); if (to === devStage(d)) return closeModal();
+      const m = { id: uid(), stage: 'move', to, at: fd.get('at'), note: (fd.get('note') || '').trim() };
+      closeModal();
+      await saveDevice(c, d.id, { stage: to, milestones: [...(d.milestones || []), m], ...(to === 'released' ? { bench: false } : {}) });
+      toast(`${devName(d)} → ${stageLabel(to)}`);
     },
   });
 }
@@ -1061,9 +1143,8 @@ function editTaskModal(caseId, taskId, devId) {
 
 function archiveModal() {
   const c = S.current;
-  const open = openTasks(c).length;
-  const devOpen = (c.devices || []).filter((d) => !DONE_DEV.includes(d.status)).length;
-  const warn = [open ? `${open} open task${open > 1 ? 's' : ''}` : '', devOpen ? `${devOpen} device${devOpen > 1 ? 's' : ''} not marked complete` : ''].filter(Boolean);
+  const devOpen = activeDevs(c).length;
+  const warn = devOpen ? [`${devOpen} device${devOpen > 1 ? 's are' : ' is'} still being worked (not returned / booked in)`] : [];
   openModal({
     title: 'Close & archive case', size: 'sm',
     body: `<div style="display:flex;flex-direction:column;gap:12px">
@@ -1147,7 +1228,15 @@ async function handleAction(el, e) {
         return mutateTasks(el.dataset.case, (ts) => ts.splice(ts.findIndex((x) => x.id === el.dataset.task), 1), el.dataset.dev);
       return;
     }
-    case 'open-device': S.devOpen = el.dataset.dev; S.devFilter = 'all'; location.hash = `#/case/${el.dataset.id}/devices`; return;
+    case 'open-device': {
+      if (e.target.closest('[data-action]') !== el) return;
+      const oc = getCase(el.dataset.id), od = oc && findDev(oc, el.dataset.dev);
+      S.devOpen = el.dataset.dev; S.devFilter = od && !devActive(od) ? 'all' : 'active'; S.devQ = '';
+      location.hash = `#/case/${el.dataset.id}/overview`;
+      if (S.current && S.current.id === el.dataset.id) render();
+      return;
+    }
+    case 'ms-open': return milestoneModal(el.dataset.case, el.dataset.dev);
 
     // chips
     case 'chip-remove': {
@@ -1159,7 +1248,6 @@ async function handleAction(el, e) {
   if (!c) return;
   // case-level actions
   switch (a) {
-    case 'set-stage': return saveCase(c.id, { stage: el.dataset.val });
     case 'set-priority': return saveCase(c.id, { priority: el.dataset.val });
     case 'toggle-pin': return saveCase(c.id, { pinned: !c.pinned });
     case 'toggle-hold': return saveCase(c.id, c.onHold ? { onHold: false } : { onHold: true });
@@ -1168,10 +1256,9 @@ async function handleAction(el, e) {
     case 'add-device': return deviceModal(null);
     case 'dev-expand': if (e.target.closest('[data-action]') !== el) return; S.devOpen = S.devOpen === el.dataset.dev ? null : el.dataset.dev; return render();
     case 'dev-filter': S.devFilter = el.dataset.val; return render();
-    case 'toggle-emap': S.showEmap = !S.showEmap; return render();
+    case 'dev-request': { const d = findDev(c, el.dataset.dev); await saveDevice(c, d.id, { notRequested: !d.notRequested, ...(d.notRequested ? {} : { bench: false }) }); return toast(d.notRequested ? `${devName(d)} requested for exam` : `${devName(d)} marked not requested`); }
     case 'dev-bench': { const d = findDev(c, el.dataset.dev); await saveDevice(c, d.id, { bench: !d.bench }); return toast(d.bench ? `${devName(d)} off the bench` : `⚡ ${devName(d)} is on your bench`); }
     case 'dev-prio': { const d = findDev(c, el.dataset.dev); return saveDevice(c, d.id, { priority: el.dataset.val === c.priority && !d.priority ? '' : el.dataset.val }); }
-    case 'dev-preset': return mutateTasks(c.id, (ts) => ts.push({ id: uid(), text: el.dataset.val, done: false, due: '', flag: false, created: new Date().toISOString() }), el.dataset.dev);
     case 'edit-device': return deviceModal(el.dataset.dev);
     case 'delete-device': {
       const d = c.devices.find((x) => x.id === el.dataset.dev);
@@ -1181,13 +1268,6 @@ async function handleAction(el, e) {
         toast('Device removed');
       }
       return;
-    }
-    case 'add-template': {
-      const existing = new Set((c.tasks || []).map((t) => t.text));
-      const add = templateTasks().filter((t) => !existing.has(t.text));
-      if (!add.length) return toast('Checklist tasks are already on this case');
-      await saveCase(c.id, { tasks: [...(c.tasks || []), ...add] });
-      return toast(`Added ${add.length} tasks`);
     }
     case 'archive-case': return archiveModal();
     case 'reopen-case': {
@@ -1244,6 +1324,7 @@ document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.field && !(el.type === 'date' && document.activeElement === el)) commitField(el);
   if (el.dataset.devfield && !(el.type === 'date' && document.activeElement === el)) commitDevField(el);
+  if (el.dataset.devstage !== undefined && S.current) { const d = findDev(S.current, el.dataset.dev); if (d) moveDevice(S.current, d, el.value); }
   if (el.dataset.change === 'list-stage') { S.list.stage = el.value; render(); }
 });
 document.addEventListener('keydown', (e) => {
@@ -1301,14 +1382,13 @@ document.addEventListener('submit', async (e) => {
   const form = e.target;
   const kind = form.dataset.form;
   try {
-    if (kind === 'modal' && S.modal && S.modal.onSubmit) return await S.modal.onSubmit(new FormData(form));
+    if (kind === 'modal' && S.modal && S.modal.onSubmit) return await S.modal.onSubmit(new FormData(form), e.submitter && e.submitter.name === 'again');
     if (kind === 'add-task' && S.current) {
       const fd = new FormData(form);
       const text = (fd.get('text') || '').trim(); if (!text) return;
       const t = { id: uid(), text, done: false, due: fd.get('due') || '', flag: !!fd.get('flag'), created: new Date().toISOString() };
       form.reset();
-      if (form.dataset.dev) await mutateTasks(S.current.id, (ts) => ts.push(t), form.dataset.dev);
-      else await saveCase(S.current.id, { tasks: [...(S.current.tasks || []), t] });
+      await mutateTasks(S.current.id, (ts) => ts.push(t), form.dataset.dev);
       const inp = $(`[data-fk="${form.querySelector('[name=text]').dataset.fk}"]`); if (inp) inp.focus();
     }
     if (kind === 'add-note' && S.current) {

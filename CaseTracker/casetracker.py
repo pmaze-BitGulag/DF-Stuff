@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 APP_DIR = Path(__file__).resolve().parent
 # When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
 STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"
@@ -61,29 +61,29 @@ LOCK = threading.RLock()
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 # ----------------------------------------------------------------------------- meta
+# Work is tracked per DEVICE. Each device moves through these stages on its own timeline;
+# finishing the last one ("return") marks it "released" (returned / booked into property).
 STAGES = [
     {"key": "intake", "label": "Intake"},
     {"key": "acquisition", "label": "Acquisition"},
     {"key": "processing", "label": "Processing"},
     {"key": "analysis", "label": "Analysis"},
     {"key": "reporting", "label": "Reporting"},
-    {"key": "review", "label": "Review"},
+    {"key": "return", "label": "Return / Release"},
 ]
+STAGE_KEYS = [x["key"] for x in STAGES]
+RELEASED = "released"
+SCHEMA = 2
 PRIORITIES = [
     {"key": "critical", "label": "Critical"},
     {"key": "high", "label": "High"},
     {"key": "medium", "label": "Medium"},
     {"key": "low", "label": "Low"},
 ]
-DEVICE_STATUSES = [
-    {"key": "received", "label": "Received"},
-    {"key": "acquiring", "label": "Acquiring"},
-    {"key": "acquired", "label": "Acquired"},
-    {"key": "processing", "label": "Processing"},
-    {"key": "analyzed", "label": "Analyzed"},
-    {"key": "unable", "label": "Unable / Locked"},
-    {"key": "returned", "label": "Returned / Released"},
-]
+# pre-1.4 device statuses -> device stage
+OLD_STATUS_STAGE = {"received": "intake", "acquiring": "acquisition", "acquired": "processing",
+                    "processing": "processing", "analyzed": "reporting", "unable": "acquisition",
+                    "returned": RELEASED}
 LEGAL_TYPES = ["Search Warrant", "Consent", "Subpoena", "Court Order", "Probation/Parole", "Exigent", "Other"]
 ACQ_TYPES = ["Full File System", "Physical", "Logical", "Advanced Logical", "Cloud / Account",
              "Chip-off / ISP / JTAG", "E01 Image", "Raw (dd) Image", "Targeted / Triage", "Live / RAM", "Other"]
@@ -104,38 +104,18 @@ DEFAULT_SETTINGS = {
                     "SD / Memory Card", "Gaming Console", "Smartwatch / Wearable", "DVR / NVR", "Vehicle",
                     "Drone", "Cloud Account", "Optical Media", "Other"],
     "agencies": [],
-    # case-level work only; device work lives on each device
-    "taskTemplate": [
-        "Verify legal authority & scope",
-        "Draft report",
-        "Peer / technical review",
-        "Deliver report & export to case agent",
-        "Evidence return / retention",
-    ],
-    # one-click steps offered on every device (free-form: add only what you're doing)
-    "deviceTaskPresets": [
-        "Photograph", "Acquire / image", "Verify hash", "Process", "Analyze", "Export / report", "Return / release",
-    ],
 }
-# the pre-1.3 case checklist mixed device work into the case; swap it out if the user never edited it
-OLD_TASK_TEMPLATE = [
-    "Verify legal authority & scope", "Photograph & document evidence", "Acquire / image all devices",
-    "Verify hashes", "Process extractions", "Analyze & tag relevant artifacts", "Draft report",
-    "Peer / technical review", "Deliver report & export to case agent", "Evidence return / retention",
-]
 
 FIELD_LABELS = {
     "title": "Title", "localCaseNo": "Local case #", "agency": "Outside agency",
     "agencyCaseNo": "Agency case #", "caseAgent": "Case agent", "agentContact": "Agent contact",
-    "offense": "Offense / case type", "priority": "Priority", "stage": "Stage",
+    "offense": "Offense / case type", "priority": "Priority",
     "receivedDate": "Received date", "dueDate": "Due date", "legalAuthority": "Legal authority",
-    "authorityRef": "Authority reference", "authorityExpires": "Authority deadline",
-    "courtDate": "Court date", "labRequestNo": "Lab request #",
+    "authorityRef": "Authority reference", "courtDate": "Court date", "labRequestNo": "Lab request #",
 }
 LABELS = {
-    "stage": {s["key"]: s["label"] for s in STAGES},
+    "stage": {**{s["key"]: s["label"] for s in STAGES}, RELEASED: "Released", "done": "Complete"},
     "priority": {p["key"]: p["label"] for p in PRIORITIES},
-    "devstatus": {d["key"]: d["label"] for d in DEVICE_STATUSES},
 }
 
 
@@ -181,8 +161,6 @@ def load_settings():
     s = read_json(SETTINGS_FILE, {}) or {}
     merged = dict(DEFAULT_SETTINGS)
     merged.update(s)
-    if merged.get("taskTemplate") == OLD_TASK_TEMPLATE:
-        merged["taskTemplate"] = list(DEFAULT_SETTINGS["taskTemplate"])
     return merged
 
 
@@ -233,6 +211,8 @@ def list_cases(root: Path):
     for d in sorted(root.iterdir()):
         c = read_json(d / "case.json") if d.is_dir() else None
         if c:
+            if root == ACTIVE:
+                c = migrate_case(d, c)
             c["_folder"] = str(d)
             out.append(c)
     return out
@@ -244,13 +224,59 @@ def new_case_record(data):
         "id": cid, "title": "", "localCaseNo": "", "agency": "", "agencyCaseNo": "", "labRequestNo": "",
         "caseAgent": "", "agentContact": "", "offense": "", "priority": "medium", "stage": "intake",
         "receivedDate": today(), "dueDate": "", "legalAuthority": "", "authorityRef": "",
-        "authorityExpires": "", "courtDate": "", "tags": [], "tools": [], "notes": "",
+        "courtDate": "", "tags": [], "tools": [], "notes": "",
         "devices": [], "tasks": [], "pinned": False, "onHold": False, "holdReason": "",
-        "created": now_iso(), "updated": now_iso(), "archivedAt": None,
+        "created": now_iso(), "updated": now_iso(), "archivedAt": None, "schema": SCHEMA,
     }
     for k, v in (data or {}).items():
-        if k in c and k not in ("id", "created", "updated", "archivedAt"):
+        if k in c and k not in ("id", "created", "updated", "archivedAt", "schema"):
             c[k] = v
+    for d in c["devices"]:
+        d.setdefault("stage", "intake")
+    c["stage"] = case_stage(c)
+    return c
+
+
+def dev_stage(d):
+    st = d.get("stage")
+    return st if st in STAGE_KEYS or st == RELEASED else "intake"
+
+
+def case_stage(c):
+    """Derived, never set by hand: 'intake' until any requested device is started, then the
+    stage of the furthest-behind device still being worked, 'done' once every requested device
+    is released."""
+    active = [d for d in c.get("devices") or [] if not d.get("notRequested")]
+    started = [dev_stage(d) for d in active if dev_stage(d) != "intake"]
+    if not started:
+        return "intake"
+    working = [s for s in started if s != RELEASED]
+    if not working:
+        return "done" if all(dev_stage(d) == RELEASED for d in active) else "acquisition"
+    return min(working, key=STAGE_KEYS.index)
+
+
+def migrate_case(case_dir: Path, c):
+    """One-time upgrade of a pre-1.4 case to per-device stages. Idempotent."""
+    if (c.get("schema") or 0) >= SCHEMA:
+        return c
+    for d in c.get("devices") or []:
+        if "stage" not in d:
+            old = d.get("status") or "received"
+            d["stage"] = OLD_STATUS_STAGE.get(old, "intake")
+            if old == "unable":
+                d.setdefault("tasks", []).append({"id": "m" + secrets.token_hex(4), "text": "Unable to acquire (locked) – revisit",
+                                                  "done": False, "due": "", "flag": True, "created": now_iso()})
+        d.pop("status", None)
+        d.setdefault("milestones", [])
+    tasks = c.get("tasks") or []
+    if tasks:
+        lines = [("☑ " if t.get("done") else "☐ ") + (t.get("text") or "") for t in tasks]
+        append_log(case_dir, "Case checklist retired (v1.4 – work is now tracked per device). It read:\n" + "\n".join(lines))
+    c["tasks"] = []
+    c["stage"] = case_stage(c)
+    c["schema"] = SCHEMA
+    write_json(case_dir / "case.json", c)
     return c
 
 
@@ -267,8 +293,43 @@ def device_label(d):
     return " – ".join(bits) or "Device"
 
 
+def fmt_at(at):
+    """'2026-12-08T14:05' -> '2026-12-08 14:05'"""
+    return (at or "").replace("T", " ")[:16]
+
+
+def milestone_text(dl, m):
+    st, extra = m.get("stage"), []
+    if st == "intake":
+        head = f"{dl}: work started"
+    elif st == "acquisition":
+        head = f"{dl}: imaged"
+        extra = [m.get("tool"), m.get("acq"), ("hash " + m["hash"]) if m.get("hash") else ""]
+    elif st == "processing":
+        head = f"{dl}: processed"
+        extra = [m.get("tool")]
+    elif st == "analysis":
+        head = f"{dl}: analyzed"
+    elif st == "reporting":
+        head = f"{dl}: report / data provided" + (f" to {m['to']}" if m.get("to") else "")
+    elif st == "return":
+        if m.get("method") == "booked":
+            head = f"{dl}: booked into property" + (f" ({m['to']})" if m.get("to") else "")
+        else:
+            head = f"{dl}: returned" + (f" to {m['to']}" if m.get("to") else "")
+    else:  # a manual move
+        head = f"{dl}: moved to {LABELS['stage'].get(m.get('to'), m.get('to'))}"
+    extra = [x for x in extra if x]
+    txt = head + (" — " + ", ".join(extra) if extra else "")
+    if m.get("note"):
+        txt += f". {m['note']}"
+    if m.get("at"):
+        txt += f"  [{fmt_at(m['at'])}]"
+    return txt
+
+
 def diff_case(old, new):
-    """Human-readable change descriptions for the audit log."""
+    """Plain, milestone-level entries for the case log (no bench/priority/to-do chatter)."""
     msgs = []
     for f, label in FIELD_LABELS.items():
         if (old.get(f) or "") != (new.get(f) or ""):
@@ -280,89 +341,33 @@ def diff_case(old, new):
             msgs.append("Taken off hold")
     elif new.get("onHold") and (old.get("holdReason") or "") != (new.get("holdReason") or ""):
         msgs.append(f"Hold reason: {new.get('holdReason') or '(blank)'}")
-    if bool(old.get("pinned")) != bool(new.get("pinned")):
-        msgs.append("Pinned to top of focus queue" if new.get("pinned") else "Unpinned from focus queue")
 
-    for key, label in (("tools", "Tool"), ("tags", "Tag")):
-        o, n = set(old.get(key) or []), set(new.get(key) or [])
-        for t in sorted(n - o):
-            msgs.append(f"{label} added: {t}")
-        for t in sorted(o - n):
-            msgs.append(f"{label} removed: {t}")
-
-    if (old.get("notes") or "") != (new.get("notes") or ""):
-        msgs.append("Working notes edited")
-
-    # tasks
-    ot = {t["id"]: t for t in old.get("tasks") or [] if "id" in t}
-    nt = {t["id"]: t for t in new.get("tasks") or [] if "id" in t}
-    for tid, t in nt.items():
-        if tid not in ot:
-            msgs.append(f"Task added: {t.get('text', '')}")
-        else:
-            o = ot[tid]
-            if not o.get("done") and t.get("done"):
-                msgs.append(f"Task completed: {t.get('text', '')}")
-            elif o.get("done") and not t.get("done"):
-                msgs.append(f"Task reopened: {t.get('text', '')}")
-            if (o.get("text") or "") != (t.get("text") or ""):
-                msgs.append(f"Task renamed: {o.get('text', '')} → {t.get('text', '')}")
-            if (o.get("due") or "") != (t.get("due") or ""):
-                msgs.append(f"Task due date ({t.get('text', '')}): {o.get('due') or '(none)'} → {t.get('due') or '(none)'}")
-    for tid, t in ot.items():
-        if tid not in nt:
-            msgs.append(f"Task removed: {t.get('text', '')}")
-
-    # devices
     od = {d["id"]: d for d in old.get("devices") or [] if "id" in d}
     nd = {d["id"]: d for d in new.get("devices") or [] if "id" in d}
     dev_fields = {"item": "Item #", "type": "Type", "makeModel": "Make/model", "serial": "Serial/IMEI",
                   "owner": "Owner/source", "lockState": "Lock state", "acquisition": "Acquisition",
-                  "hash": "Hash", "storage": "Capacity", "notes": "Notes"}
+                  "hash": "Hash", "storage": "Capacity"}
     for did, d in nd.items():
+        dl = device_label(d)
         if did not in od:
-            msgs.append(f"Device added: {device_label(d)}" + (f" (S/N {d['serial']})" if d.get("serial") else ""))
+            msgs.append(f"Device added: {dl}" + (f" (S/N {d['serial']})" if d.get("serial") else "")
+                        + (" — not requested for exam" if d.get("notRequested") else ""))
+            for m in d.get("milestones") or []:
+                msgs.append(milestone_text(dl, m))
             continue
         o = od[did]
-        if o.get("status") != d.get("status"):
-            msgs.append(f"{device_label(d)} status: {LABELS['devstatus'].get(o.get('status'), o.get('status'))}"
-                        f" → {LABELS['devstatus'].get(d.get('status'), d.get('status'))}")
-        for f, label in dev_fields.items():
-            if (o.get(f) or "") != (d.get(f) or ""):
-                if f == "notes":
-                    msgs.append(f"{device_label(d)}: notes edited")
-                else:
-                    msgs.append(f"{device_label(d)} {label}: {o.get(f) or '(blank)'} → {d.get(f) or '(blank)'}")
-        dl = device_label(d)
-        if (o.get("priority") or "") != (d.get("priority") or ""):
-            msgs.append(f"{dl} priority: {fmt_val('priority', o.get('priority'))} → {fmt_val('priority', d.get('priority'))}")
-        if (o.get("due") or "") != (d.get("due") or ""):
-            msgs.append(f"{dl} due date: {o.get('due') or '(none)'} → {d.get('due') or '(none)'}")
-        if bool(o.get("bench")) != bool(d.get("bench")):
-            msgs.append(f"{dl}: {'put on the bench (working now)' if d.get('bench') else 'taken off the bench'}")
-        odt = {t["id"]: t for t in o.get("tasks") or [] if "id" in t}
-        ndt = {t["id"]: t for t in d.get("tasks") or [] if "id" in t}
-        for tid, t in ndt.items():
-            if tid not in odt:
-                msgs.append(f"{dl}: task added – {t.get('text', '')}")
-                continue
-            x = odt[tid]
-            if not x.get("done") and t.get("done"):
-                msgs.append(f"{dl}: task completed – {t.get('text', '')}")
-            elif x.get("done") and not t.get("done"):
-                msgs.append(f"{dl}: task reopened – {t.get('text', '')}")
-            if (x.get("text") or "") != (t.get("text") or ""):
-                msgs.append(f"{dl}: task renamed – {x.get('text', '')} → {t.get('text', '')}")
-            if (x.get("due") or "") != (t.get("due") or ""):
-                msgs.append(f"{dl}: task due date ({t.get('text', '')}) – {x.get('due') or '(none)'} → {t.get('due') or '(none)'}")
-        for tid, t in odt.items():
-            if tid not in ndt:
-                msgs.append(f"{dl}: task removed – {t.get('text', '')}")
-        ot_, nt_ = set(o.get("tools") or []), set(d.get("tools") or [])
-        for t in sorted(nt_ - ot_):
-            msgs.append(f"{device_label(d)}: tool used – {t}")
-        for t in sorted(ot_ - nt_):
-            msgs.append(f"{device_label(d)}: tool removed – {t}")
+        seen = {m.get("id") for m in o.get("milestones") or []}
+        added = [m for m in d.get("milestones") or [] if m.get("id") not in seen]
+        for m in added:
+            msgs.append(milestone_text(dl, m))
+        if not added and dev_stage(o) != dev_stage(d):
+            msgs.append(f"{dl}: moved to {LABELS['stage'].get(dev_stage(d))}")
+        if bool(o.get("notRequested")) != bool(d.get("notRequested")):
+            msgs.append(f"{dl}: " + ("marked not requested" if d.get("notRequested") else "requested for exam"))
+        skip = {"acquisition", "hash"} if added else set()
+        changed = [label for f, label in dev_fields.items() if f not in skip and (o.get(f) or "") != (d.get(f) or "")]
+        if changed:
+            msgs.append(f"{dl}: details edited ({', '.join(changed)})")
     for did, d in od.items():
         if did not in nd:
             msgs.append(f"Device removed: {device_label(d)}")
@@ -384,42 +389,45 @@ def open_in_file_manager(path: Path):
 def render_summary(case, log):
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
     settings = load_settings()
-    stage = LABELS["stage"].get(case.get("stage"), case.get("stage"))
+    status = {"intake": "Not started", "done": "Complete"}.get(case.get("stage"), "In progress")
     prio = LABELS["priority"].get(case.get("priority"), case.get("priority"))
     rows = [
         ("Local case #", case.get("localCaseNo")), ("Outside agency", case.get("agency")),
         ("Agency case #", case.get("agencyCaseNo")), ("Lab request #", case.get("labRequestNo")),
         ("Case agent", case.get("caseAgent")), ("Agent contact", case.get("agentContact")),
-        ("Offense / type", case.get("offense")), ("Priority", prio), ("Stage", stage),
+        ("Offense / type", case.get("offense")), ("Priority", prio), ("Status", status),
         ("On hold", ("Yes — " + (case.get("holdReason") or "")) if case.get("onHold") else ""),
         ("Disposition", case.get("disposition")),
         ("Received", case.get("receivedDate")), ("Due", case.get("dueDate")),
         ("Legal authority", " – ".join(x for x in (case.get("legalAuthority"), case.get("authorityRef")) if x)),
-        ("Authority deadline", case.get("authorityExpires")), ("Court date", case.get("courtDate")),
+        ("Court date", case.get("courtDate")),
         ("Tags", ", ".join(case.get("tags") or [])),
         ("Created", case.get("created")), ("Archived", case.get("archivedAt")),
     ]
     info = "".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows if v)
     all_tools = sorted(set(case.get("tools") or []) | {t for d in case.get("devices") or [] for t in d.get("tools") or []})
-    devs = "".join(
-        f"<tr><td>{e(d.get('item'))}</td><td>{e(d.get('type'))}</td><td>{e(d.get('makeModel'))}</td>"
-        f"<td>{e(d.get('serial'))}</td><td>{e(LABELS['devstatus'].get(d.get('status'), d.get('status')))}</td>"
-        f"<td>{e(d.get('acquisition'))}</td><td>{e(', '.join(d.get('tools') or []))}</td>"
-        f"<td class='mono'>{e(d.get('hash'))}</td></tr>"
-        + (f"<tr class='sub'><td></td><td colspan='7'>{e(d.get('notes'))}</td></tr>" if d.get("notes") else "")
-        + ("<tr class='sub'><td></td><td colspan='7'>" + "<br>".join(
-            f"{'☑' if t.get('done') else '☐'} {e(t.get('text'))}"
-            + (f" – done {e((t.get('completedAt') or '')[:10])}" if t.get("done") else (f" (due {e(t.get('due'))})" if t.get("due") else ""))
-            for t in d.get("tasks") or []) + "</td></tr>" if d.get("tasks") else "")
-        for d in case.get("devices") or []
-    ) or "<tr><td colspan='8'>No devices recorded.</td></tr>"
+
+    def dev_rows(d):
+        st = "Not requested" if d.get("notRequested") else LABELS["stage"].get(dev_stage(d), dev_stage(d))
+        out = (f"<tr><td>{e(d.get('item'))}</td><td>{e(d.get('type'))}</td><td>{e(d.get('makeModel'))}</td>"
+               f"<td>{e(d.get('serial'))}</td><td>{e(st)}</td>"
+               f"<td>{e(d.get('acquisition'))}</td><td>{e(', '.join(d.get('tools') or []))}</td>"
+               f"<td class='mono'>{e(d.get('hash'))}</td></tr>")
+        ms = d.get("milestones") or []
+        if ms:
+            out += "<tr class='sub'><td></td><td colspan='7'>" + "<br>".join(
+                e((lambda x: x[:1].upper() + x[1:])(milestone_text("", m).lstrip(": ").strip())) for m in ms) + "</td></tr>"
+        if d.get("notes"):
+            out += f"<tr class='sub'><td></td><td colspan='7'>{e(d.get('notes'))}</td></tr>"
+        return out
+    devs = "".join(dev_rows(d) for d in case.get("devices") or []) or "<tr><td colspan='8'>No devices recorded.</td></tr>"
     tasks = "".join(
         f"<li class='{'done' if t.get('done') else ''}'>{'☑' if t.get('done') else '☐'} {e(t.get('text'))}"
         + (f" <span class='muted'>(due {e(t.get('due'))})</span>" if t.get("due") else "")
         + (f" <span class='muted'>– done {e((t.get('completedAt') or '')[:10])}</span>" if t.get("done") else "")
         + "</li>"
         for t in case.get("tasks") or []
-    ) or "<li>No tasks.</li>"
+    )
     logrows = "".join(
         f"<tr><td class='mono'>{e(l.get('ts', '').replace('T', ' ')[:19])}</td>"
         f"<td>{'NOTE' if l.get('type') == 'note' else 'system'}</td><td>{e(l.get('by'))}</td>"
@@ -442,8 +450,8 @@ thead td{{font-weight:600;background:#f1f4f8}} tr.sub td{{color:#4a5568;font-sty
 <div class="muted" style="text-align:right">Examiner: {e(settings.get('examiner') or '—')}<br>{e(settings.get('unit'))}<br>Generated {e(now_iso().replace('T', ' ')[:19])}</div></div>
 <h2>Case Information</h2><table>{info}</table>
 <h2>Tools Used</h2><div>{e(', '.join(all_tools) or 'None recorded')}</div>
-<h2>Devices / Evidence Items</h2><table><thead><tr><td>Item</td><td>Type</td><td>Make/Model</td><td>Serial/IMEI</td><td>Status</td><td>Acquisition</td><td>Tools</td><td>Hash</td></tr></thead>{devs}</table>
-<h2>Tasks</h2><ul>{tasks}</ul>
+<h2>Devices / Evidence Items</h2><table><thead><tr><td>Item</td><td>Type</td><td>Make/Model</td><td>Serial/IMEI</td><td>Stage</td><td>Acquisition</td><td>Tools</td><td>Hash</td></tr></thead>{devs}</table>
+{"<h2>Tasks</h2><ul>" + tasks + "</ul>" if tasks else ""}
 <h2>Working Notes</h2><div class="notes">{e(case.get('notes') or 'None')}</div>
 <h2>Activity Log</h2><table><thead><tr><td>Timestamp</td><td>Type</td><td>By</td><td>Entry</td></tr></thead>{logrows}</table>
 <p class="muted" style="margin-top:30px">Generated by {APP_NAME} v{VERSION}. The activity log is append-only; the source of truth is log.jsonl in this folder.</p>
@@ -587,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method, p, body):
         if p == ["meta"] and method == "GET":
             return self._send(200, {"app": APP_NAME, "version": VERSION, "stages": STAGES, "priorities": PRIORITIES,
-                                    "deviceStatuses": DEVICE_STATUSES, "legalTypes": LEGAL_TYPES,
+                                    "legalTypes": LEGAL_TYPES,
                                     "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "dataDir": str(DATA),
                                     "desktop": CONFIG_FILE is not None})
         if p == ["settings"]:
@@ -617,7 +625,8 @@ class Handler(BaseHTTPRequestHandler):
                 append_log(d, f"Case created: {label}" + ("\n" + "\n".join(details) if details else ""))
                 blank = new_case_record({})
                 for m in diff_case({**blank, **{f: c.get(f) for f in FIELD_LABELS}}, c):
-                    append_log(d, m)
+                    if not m.startswith(tuple(FIELD_LABELS.values())):  # fields already listed above
+                        append_log(d, m)
                 return self._send(201, c)
         if p == ["archive"] and method == "GET":
             out = list_cases(ARCHIVE)
@@ -638,6 +647,8 @@ class Handler(BaseHTTPRequestHandler):
 
             if action is None and method == "GET":
                 c = read_json(d / "case.json")
+                if where == "active":
+                    c = migrate_case(d, c)
                 c["_folder"] = str(d)
                 c["_where"] = where
                 return self._send(200, {"case": c, "log": read_log(d)})
@@ -648,11 +659,13 @@ class Handler(BaseHTTPRequestHandler):
                 old = read_json(d / "case.json")
                 new = dict(old)
                 for k, v in body.items():
-                    if not k.startswith("_") and k not in ("id", "created", "archivedAt"):
+                    if not k.startswith("_") and k not in ("id", "created", "archivedAt", "stage", "schema"):
                         new[k] = v
+                new["stage"] = case_stage(new)
                 msgs = diff_case(old, new)
                 new_entries = []
-                if msgs:
+                if new != old:
+                    # bench, priority, to-dos etc. are saved without cluttering the log
                     new["updated"] = now_iso()
                     write_json(d / "case.json", new)
                     for m in msgs:
@@ -719,6 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                 append_log(d, "Case reopened from archive")
                 dest = ACTIVE / c["id"]
                 shutil.move(str(d), str(dest))
+                c = migrate_case(dest, c)
                 return self._send(200, c)
 
             if action is None and method == "DELETE":

@@ -93,15 +93,11 @@ function nearestDeadline(c) {
   const cand = [];
   const push = (iso, kind, label) => { const d = daysUntil(iso); if (d !== null) cand.push({ d, kind, label }); };
   push(c.dueDate, 'Due', 'Case due');
-  push(c.authorityExpires, 'Legal', c.legalAuthority || 'Legal deadline');
   push(c.courtDate, 'Court', 'Court date');
   for (const t of openTasks(c)) push(t.due, 'Task', t.text);
-  for (const d of c.devices || []) if (!DONE_DEV.includes(d.status)) push(d.due, 'Device', devName(d) + ' due');
+  for (const d of activeDevs(c)) push(d.due, 'Device', devName(d) + ' due');
   if (!cand.length) return null;
-  // a legal deadline far in the past is usually satisfied; don't let it pin a case to "overdue" forever
-  const relevant = cand.filter((x) => !(x.kind === 'Legal' && x.d < -2));
-  const list = relevant.length ? relevant : cand;
-  return list.sort((a, b) => a.d - b.d)[0];
+  return cand.sort((a, b) => a.d - b.d)[0];
 }
 
 // ---------------------------------------------------------------------------- count-up numbers
@@ -212,7 +208,7 @@ const Radar = {
     const sectorW = (Math.PI * 2) / stages.length;
     const START = -Math.PI / 2;
     // place nodes
-    const byStage = stages.map((s) => cases.filter((c) => c.stage === s.key).map((c) => ({ c, u: urgency(c) })).sort((a, b) => b.u.score - a.u.score));
+    const byStage = stages.map((s) => cases.filter((c) => vStage(c) === s.key).map((c) => ({ c, u: urgency(c) })).sort((a, b) => b.u.score - a.u.score));
     const ranked = cases.map((c) => ({ c, s: urgency(c).score })).sort((a, b) => b.s - a.s).slice(0, 6).map((x) => x.c.id);
     this.nodes = [];
     byStage.forEach((list, si) => {
@@ -254,7 +250,7 @@ const Radar = {
       if (best) {
         const nd = best.nd;
         tip.innerHTML = `<div class="row" style="gap:10px">${sigil(best.c, 30)}<div><b>${caseLabel(best.c)}</b><div class="muted" style="font-size:11.5px">${caseSub(best.c)}</div></div></div>
-          <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(best.c.priority)}<span class="pill">${esc(stageLabel(best.c.stage))}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
+          <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(best.c.priority)}<span class="pill">${esc(caseStatus(best.c)[0])}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
           ${nextTask(best.c) ? `<div style="margin-top:8px;font-size:12.5px"><span class="muted">Next:</span> ${esc(nextTask(best.c).text)}</div>` : ''}`;
         tip.style.display = 'block';
         const tx = Math.min(best.px + 16, this.W - tip.offsetWidth - 8), ty = Math.max(8, Math.min(best.py - 20, this.H - tip.offsetHeight - 8));
@@ -306,7 +302,7 @@ const Radar = {
       ctx.strokeStyle = grid + '.16)'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * R * 0.12, cy + Math.sin(a) * R * 0.12); ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R); ctx.stroke();
       const am = a + sw / 2, lx = cx + Math.cos(am) * (R + 14), ly = cy + Math.sin(am) * (R + 14);
-      const n = this.nodes.filter((x) => x.c.stage === s.key).length;
+      const n = this.nodes.filter((x) => vStage(x.c) === s.key).length;
       ctx.textAlign = Math.abs(Math.cos(am)) < 0.2 ? 'center' : Math.cos(am) > 0 ? 'left' : 'right';
       const up = Math.sin(am) < -0.2 ? -12 : Math.sin(am) > 0.2 ? 4 : -4;
       ctx.font = '700 10.5px ui-monospace, Menlo, Consolas, monospace';
@@ -445,15 +441,16 @@ function runway(cases, opts = {}) {
     const due = daysUntil(c.dueDate);
     const end = due !== null ? due : nd.d;
     const startD = rec !== null ? rec : end - 7;
-    const prog = Math.max(0, stageIdx(c.stage)) / Math.max(1, S.meta.stages.length - 1);
+    // fill = share of this case's requested devices that are released
+    const req = (c.devices || []).filter((d) => !d.notRequested);
+    const prog = req.length ? req.filter(devReleased).length / req.length : 0;
     const over = end < 0;
     const marks = [];
     const mk = (iso, cls, title) => { const d = daysUntil(iso); if (d !== null && d >= -PAST && d <= AHEAD) marks.push(`<i class="rw-m ${cls}" style="left:${x(d) + 100 / span / 2}%" title="${esc(title)}"></i>`); };
     mk(c.dueDate, 'due', 'Case due ' + fmtDate(c.dueDate));
-    mk(c.authorityExpires, 'legal', (c.legalAuthority || 'Legal') + ' deadline ' + fmtDate(c.authorityExpires));
     mk(c.courtDate, 'court', 'Court ' + fmtDate(c.courtDate));
-    for (const t of openTasks(c)) mk(t.due, 'task', 'Task: ' + t.text + ' — ' + fmtDate(t.due));
-    for (const d of c.devices || []) if (!DONE_DEV.includes(d.status)) mk(d.due, 'task', devName(d) + ' due — ' + fmtDate(d.due));
+    for (const t of openTasks(c)) mk(t.due, 'task', 'To-do: ' + t.text + ' — ' + fmtDate(t.due));
+    for (const d of activeDevs(c)) mk(d.due, 'task', devName(d) + ' due — ' + fmtDate(d.due));
     const l = x(Math.min(startD, end)), r = x(end) + 100 / span;
     return `<div class="rw-lane" data-action="open-case" data-id="${c.id}">
       <div class="rw-name">${sigil(c, 22)}${caseLabel(c)}</div>
@@ -468,12 +465,12 @@ function runway(cases, opts = {}) {
   return `<div class="runway" style="--today:${x(0) + 100 / span / 2}%">
     <div class="rw-head"><div class="rw-name"></div><div class="rw-track">${ticks}</div><div class="rw-when"></div></div>
     <div class="rw-body">${lanes}</div>
-    <div class="rw-legend"><span><i class="rw-m due"></i>Case due</span><span><i class="rw-m legal"></i>Legal deadline</span><span><i class="rw-m court"></i>Court</span><span><i class="rw-m task"></i>Task due</span><span><i class="lg-bar"></i>Received → due · fill = exam progress</span></div>
+    <div class="rw-legend"><span><i class="rw-m due"></i>Case due</span><span><i class="rw-m court"></i>Court</span><span><i class="rw-m task"></i>Device due</span><span><i class="lg-bar"></i>Received → due · fill = devices released</span></div>
   </div>`;
 }
 
 // ============================================================================ evidence graph (devices around the case)
-const DEV_COLORS = { received: '#8b95a8', acquiring: '#ffb347', acquired: '#6b8cff', processing: '#ffb347', analyzed: '#3ccf91', unable: '#ff5c7a', returned: '#3ccf91' };
+const DEV_COLORS = { intake: '#8b95a8', acquisition: '#4cc9ff', processing: '#a78bfa', analysis: '#ffb347', reporting: '#ff7ab6', return: '#3ccf91', released: '#3ccf91', nr: '#56627a' };
 function evidenceGraph(c, ro) {
   const devs = c.devices || [];
   const W = 760, H = devs.length > 6 ? 360 : 300, cx = W / 2, cy = H / 2;
@@ -482,9 +479,9 @@ function evidenceGraph(c, ro) {
   devs.forEach((d, i) => {
     const a = -Math.PI / 2 + (i / Math.max(devs.length, 1)) * Math.PI * 2 + (devs.length === 2 ? Math.PI / 2 : 0);
     const x = cx + Math.cos(a) * RX, y = cy + Math.sin(a) * R;
-    const col = DEV_COLORS[d.status] || '#8b95a8';
-    const active = ['acquiring', 'processing'].includes(d.status);
-    const done = ['analyzed', 'returned'].includes(d.status);
+    const col = DEV_COLORS[d.notRequested ? 'nr' : devStage(d)] || '#8b95a8';
+    const active = devActive(d) && devStage(d) !== 'intake';
+    const done = devReleased(d);
     links += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${col}" stroke-width="${active ? 2.2 : 1.4}" stroke-opacity="${done ? .8 : .55}" class="${active ? 'flow' : ''}" stroke-dasharray="${active ? '6 6' : done ? '' : '2 6'}"/>`;
     const right = x >= cx;
     nodes += `<g class="eg-node" data-action="edit-device" data-dev="${d.id}" transform="translate(${x},${y})">
@@ -492,7 +489,7 @@ function evidenceGraph(c, ro) {
       ${active ? `<circle r="31" fill="none" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 5" class="spin"/>` : ''}
       <g transform="translate(-11,-11) scale(.92)" stroke="${col}" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[deviceIcon(d.type)] || ''}</g>
       <text x="${right ? 36 : -36}" y="-3" text-anchor="${right ? 'start' : 'end'}" class="eg-t">${esc(d.item ? 'Item ' + d.item : d.type || 'Device')}</text>
-      <text x="${right ? 36 : -36}" y="13" text-anchor="${right ? 'start' : 'end'}" class="eg-s" fill="${col}">${esc(devStatusLabel(d.status))}${d.makeModel ? ' · ' + esc(d.makeModel.slice(0, 22)) : ''}</text>
+      <text x="${right ? 36 : -36}" y="13" text-anchor="${right ? 'start' : 'end'}" class="eg-s" fill="${col}">${esc(devStageLabel(d))}${d.makeModel ? ' · ' + esc(d.makeModel.slice(0, 22)) : ''}</text>
     </g>`;
   });
   return `<svg class="egraph" viewBox="0 0 ${W} ${H}" width="100%" style="max-height:${H}px">
@@ -512,8 +509,8 @@ function evidenceGraph(c, ro) {
 function radarTip(tip, c) {
   const nd = nearestDeadline(c);
   tip.innerHTML = `<div class="row" style="gap:10px">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:11.5px">${caseSub(c)}</div></div></div>
-    <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(c.priority)}<span class="pill">${esc(stageLabel(c.stage))}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
-    ${nextTask(c) ? `<div style="margin-top:8px;font-size:12.5px"><span class="muted">Next:</span> ${esc(nextTask(c).text)}</div>` : ''}`;
+    <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(c.priority)}<span class="pill">${esc(caseStatus(c)[0])}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
+    ${nextStep(c) ? `<div style="margin-top:8px;font-size:12.5px"><span class="muted">Next:</span> ${esc(nextStep(c).text)}</div>` : ''}`;
 }
 
 // urgency = latitude: the higher on the globe, the sooner it's due; the red polar cap is overdue
@@ -615,7 +612,7 @@ const Sphere = {
     const ranked = cases.map((c) => ({ c, s: urgency(c).score })).sort((a, b) => b.s - a.s).slice(0, 7).map((x) => x.c.id);
     this.nodes = [];
     stages.forEach((st, si) => {
-      const list = cases.filter((c) => c.stage === st.key).sort((a, b) => urgency(b).score - urgency(a).score);
+      const list = cases.filter((c) => vStage(c) === st.key).sort((a, b) => urgency(b).score - urgency(a).score);
       list.forEach((c, i) => {
         const rnd = seeded(hashStr(c.id));
         const nd = nearestDeadline(c);
@@ -899,7 +896,7 @@ const Sphere = {
 
     // stage labels + band labels (hidden once you fly in close)
     const far = dist > 2.3;
-    const stageLbl = S.meta.stages.map((st, si) => ({ st, p: PS(1.22, -40 * DEG, this.sw * (si + 0.5)), n: this.nodes.filter((x) => x.c.stage === st.key).length }));
+    const stageLbl = S.meta.stages.map((st, si) => ({ st, p: PS(1.22, -40 * DEG, this.sw * (si + 0.5)), n: this.nodes.filter((x) => vStage(x.c) === st.key).length }));
     ctx.globalCompositeOperation = 'source-over';
     const boxes = [];
     if (far) {
@@ -999,23 +996,21 @@ const Sphere = {
 // holographic case panel shown when you fly into a case
 function sphereDetail(c) {
   const PC = PRIO_COLOR();
-  const due = daysUntil(c.dueDate), legal = daysUntil(c.authorityExpires), court = daysUntil(c.courtDate);
-  const si = stageIdx(c.stage);
-  const pipe = S.meta.stages.map((st, i) => `<i class="${i < si ? 'done' : i === si ? 'cur' : ''}" title="${esc(st.label)}"></i>`).join('');
+  const due = daysUntil(c.dueDate), court = daysUntil(c.courtDate);
+  const act = activeDevs(c);
+  const pipe = S.meta.stages.map((st) => { const n = act.filter((d) => devStage(d) === st.key).length; return `<i class="${n ? 'cur' : ''}" title="${esc(st.label)}: ${n}"></i>`; }).join('');
   const gauge = (d, label, col) => `<div class="sd-g">${ringGauge(d, 30, d !== null && d < 0 ? PC.critical : col, 38, '')}<div><small>${label}</small><b class="${d !== null && d < 0 ? 'bad' : ''}">${d === null ? '—' : d < 0 ? `${-d}d over` : d === 0 ? 'today' : `${d}d`}</b></div></div>`;
-  const devs = (c.devices || []).slice().sort((a, b) => (b.bench ? 1 : 0) - (a.bench ? 1 : 0)).slice(0, 6).map((d) => `<div class="sd-dev"><span>${d.bench ? '⚡ ' : ''}${esc(devName(d))} <em>${devTasks(d).filter((t) => t.done).length}/${devTasks(d).length}</em></span><span class="muted">${esc(d.makeModel || d.type || '')}</span><span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`).join('');
-  const ord = (t) => { const dv = t._dev && findDev(c, t._dev); return dv && dv.bench ? 0 : 1; };
-  const tasks = sortTasks(openTasks(c)).sort((a, b) => ord(a) - ord(b)).slice(0, 6).map((t) => { const d = daysUntil(t.due); return `<label class="sd-task"><input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}"><span>${t.flag ? '⚑ ' : ''}${esc(t.text)}${t._dev ? ' ' + devChip(c, t._dev) : ''}</span>${d !== null ? `<em class="${d < 0 ? 'bad' : d <= 1 ? 'warn' : ''}">${d < 0 ? `${-d}d over` : d === 0 ? 'today' : `${d}d`}</em>` : ''}</label>`; }).join('');
+  const q = caseQueue(c).slice(0, 6).map(({ d, due: dd }) => `<div class="sd-task"><button class="mq-ok" data-action="ms-open" data-case="${c.id}" data-dev="${d.id}" title="${esc(STAGE_NEXT[devStage(d)].btn)}">${icon('check')}</button><span>${d.bench ? '⚡ ' : ''}${esc(STAGE_NEXT[devStage(d)].todo(devName(d)))} <span class="muted">${esc(d.makeModel || '')}</span></span>${dd !== null ? `<em class="${dd < 0 ? 'bad' : dd <= 1 ? 'warn' : ''}">${dd < 0 ? `${-dd}d over` : dd === 0 ? 'today' : `${dd}d`}</em>` : ''}</div>`).join('');
+  const nr = (c.devices || []).filter((d) => d.notRequested).length, rel = (c.devices || []).filter(devReleased).length;
   return `<div class="sd-inner" style="--h:${caseHue(c)};--pc:${PC[c.priority]}">
     <div class="sd-top">${sigil(c, 46, 'hero-sigil')}<div style="min-width:0;flex:1"><div class="sd-no">${esc(leadNo(c) || caseName(c))}</div>${leadNo(c) && caseName(c) ? `<div class="sd-name">${esc(caseName(c))}</div>` : ''}<div class="sd-sub">${caseSub(c)}</div></div>
       <button class="sd-x" data-sph="back" title="Back out (Esc)">✕</button></div>
-    <div class="sd-pills">${prioPill(c.priority)}<span class="pill">${esc(stageLabel(c.stage))}</span>${c.onHold ? '<span class="pill warn">On hold</span>' : ''}${c.offense ? `<span class="pill">${esc(c.offense)}</span>` : ''}</div>
+    <div class="sd-pills">${prioPill(c.priority)}<span class="pill ${caseStatus(c)[1]}">${caseStatus(c)[0]}</span>${c.onHold ? '<span class="pill warn">On hold</span>' : ''}${c.offense ? `<span class="pill">${esc(c.offense)}</span>` : ''}</div>
     <div class="sd-pipe">${pipe}</div>
-    <div class="sd-gauges">${gauge(due, 'Case due', SPACE.acc)}${gauge(legal, esc(c.legalAuthority || 'Legal'), PC.high)}${court !== null ? gauge(court, 'Court', PC.medium) : ''}</div>
-    <div class="sd-h">Open tasks <span>${openTasks(c).length}</span></div>
-    <div class="sd-tasks">${tasks || '<div class="muted" style="font-size:12.5px">No open tasks.</div>'}</div>
-    <div class="sd-h">Devices <span>${(c.devices || []).length}</span></div>
-    <div class="sd-devs">${devs || '<div class="muted" style="font-size:12.5px">No devices yet.</div>'}</div>
-    <div class="sd-act"><button class="btn primary" data-action="open-case" data-id="${c.id}">Open full case</button><button class="btn" data-sph="back">Back to galaxy</button></div>
+    <div class="sd-gauges">${gauge(due, 'Case due', SPACE.acc)}${court !== null ? gauge(court, 'Court', PC.medium) : ''}</div>
+    <div class="sd-h">Up next <span>${act.length} device${act.length === 1 ? '' : 's'} working</span></div>
+    <div class="sd-tasks">${q || '<div class="muted" style="font-size:12.5px">Nothing being worked.</div>'}</div>
+    <div class="muted" style="font-size:12px;margin-top:6px">${(c.devices || []).length} devices total${rel ? ` · ${rel} released` : ''}${nr ? ` · ${nr} not requested` : ''}</div>
+    <div class="sd-act"><button class="btn primary" data-action="open-case" data-id="${c.id}">Open case</button><button class="btn" data-sph="back">Back to galaxy</button></div>
   </div>`;
 }

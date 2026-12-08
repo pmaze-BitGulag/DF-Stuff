@@ -202,11 +202,14 @@ def selftest() -> int:
         except urllib.error.HTTPError as e:
             assert e.code == 401
         c = call("POST", "cases", {"title": "Selftest", "localCaseNo": "ST-1",
-                                   "tasks": [{"id": "t1", "text": "x", "done": False}]})
-        call("PUT", f"cases/{c['id']}", {"stage": "analysis", "tasks": [{"id": "t1", "text": "x", "done": True}]})
+                                   "devices": [{"id": "d1", "item": "1", "type": "Phone", "stage": "intake"}]})
+        assert c["stage"] == "intake"
+        r = call("PUT", f"cases/{c['id']}", {"devices": [{"id": "d1", "item": "1", "type": "Phone", "stage": "processing",
+                 "milestones": [{"id": "m1", "stage": "acquisition", "tool": "GrayKey", "at": "2026-01-01T10:00"}]}]})
+        assert r["case"]["stage"] == "processing", r
         call("POST", f"cases/{c['id']}/log", {"text": "note"})
         log = call("GET", f"cases/{c['id']}")["log"]
-        assert any("Task completed" in l["text"] for l in log), log
+        assert any("imaged — GrayKey" in l["text"] for l in log), log
         call("POST", f"cases/{c['id']}/archive", {"disposition": "done"})
         arch = list((tmp / "data" / "archive").iterdir())
         assert len(arch) == 1 and (arch[0] / "case_summary.html").exists()

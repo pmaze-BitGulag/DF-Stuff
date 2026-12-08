@@ -39,29 +39,27 @@ This needs Python 3.8+. It opens at `http://127.0.0.1:8765` in your browser, and
 
 ## What's in it
 
+Work is tracked **per device**. A case is just the folder its devices live in: you might take in 23 items, examine the 5 the prosecutor needs, and leave the rest alone. Each device moves through its own stages, on its own timeline:
+
+**Intake → Acquisition → Processing → Analysis → Reporting → Return / Release → Released**
+
+Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, *Mark analyzed*, *Data provided*, *Returned / booked*). It asks for the date/time plus the detail that matters for that step: the tool and hash when imaged, the tool when processed, who got the data, and who the device went back to (or that it was booked into property). Then it writes **one plain line to the case log**, e.g. `Item 4 – Mobile Phone – iPhone 14: imaged — GrayKey, Full File System [2026-12-08 14:05]`.
+
 - **Dashboard**
-  - The **Case Galaxy**: a 3D globe made of stars, with a spiral galaxy turning inside it. Each case is a bright star. Higher on the globe means due sooner, the red nebula cap means overdue, each wedge of longitude is an exam stage, and longer star-spikes mean higher priority. Drag to orbit and scroll to fly in and out. **Click a star** to fly to it and open a panel with deadlines, open tasks (which you can tick off right there) and devices. Press Esc to back out, and use ⛶ for full screen. Hovering a task in the Mission Queue turns the globe to that case. A **Flat** toggle switches to the 2D radar.
-  - A **Focus Queue** ranks your cases by priority plus deadlines: due date, legal and warrant deadline, court date, and overdue tasks. Each case shows *why* it's ranked where it is and what its next task is. **Pin** a case to force it to the top.
-  - **Coming Up** is a 30-day timeline of due dates, legal deadlines, court dates and task due dates.
-  - **Next Action** and the **Mission Queue** list open tasks from every case and every device, ordered overdue → ⚡ on bench → flagged → soonest. A device task shows a chip with the item number, so you can see *which* device it's for. You can check tasks off right there.
-  - **⚡ On My Bench** lists the devices you're physically working right now, across all cases, with each one's next step and progress.
-  - **Workload by stage** shows how many cases are in each stage.
-- **Board.** A Kanban view (Intake → Acquisition → Processing → Analysis → Reporting → Review). Drag a card to move a case to another stage.
+  - **Next action** and **Up Next**: every device you're working, each with its next step and a ✓ button, ordered overdue → ⚡ on bench → soonest due.
+  - **⚡ On My Bench**: the devices you're physically working right now, across all cases.
+  - The **Case Galaxy**: a 3D globe made of stars, with a spiral galaxy turning inside it. Each case is a star. Higher means due sooner, the red cap means overdue, and longer spikes mean higher priority. Drag to orbit, scroll to fly, and click a star to fly in and see that case's devices and their next steps. A **Flat** toggle switches to a 2D radar.
+  - The **Focus Queue** ranks your cases by priority and deadlines (due date, court date, overdue devices). **Pin** a case to force it to the top.
+  - The **Device Pipeline** shows how many devices sit in each stage, and the **Deadline Runway** gives a 3-week timeline.
+- **Board.** Columns are the stages, and the cards are *devices*, grouped under their case number. Drag a device to the next column (or press ✓) to log that step.
 - **Case page**
-  - Local case #, outside agency and its case #, lab request #, case agent, offense and tags.
-  - Legal authority type, reference and deadline.
-  - Tools used: set on the case, plus the tools logged on each device, which roll up automatically.
-  - **Devices.** Each device runs on its own timeline: photograph, image, verify and process it whenever you get to it. Big cases stay manageable:
-    - A compact list shows each device's next step, due date, progress, priority and status. Filter by *On bench / Open work / Not started / Done*, or search by item #, model or serial.
-    - Click a device to open its **own task list**, with free-form steps plus one-tap *quick-add* buttons (Photograph, Acquire / image, Verify hash…). You can edit the buttons in Settings.
-    - Each device has its **own priority** (or follows the case) and an optional **due date**. A flash drive you need tomorrow can outrank a laptop you imaged weeks ago.
-    - **⚡ On my bench** marks the devices you're working right now. They jump to the top of the dashboard.
-    - Details: evidence item #, type, make/model, serial/IMEI, owner, lock state (BFU/AFU), acquisition type, tools, hash, notes and status. Only add the devices assigned to you.
-  - **Case tasks:** a short case-level checklist (legal authority, report, peer review, delivery, evidence return), with due dates and flags. Device work lives on the devices.
-  - **On Hold** toggle with a reason, such as waiting on a warrant, a passcode or the DA.
-  - **Case Log:** an append-only, timestamped log. Every change is recorded automatically (stage moves, priority changes, devices added, tasks completed and so on), and you can add your own entries. Entries can't be edited or deleted. To fix one, add a correction entry.
+  - A compact header shows the case #, its status (*Not started → In progress → Complete*, worked out from the devices) and a **stage strip** showing how many devices are in each stage. Click a stage to filter the list.
+  - **Devices** (the main tab): one row per device with its stage, next step, due date, priority and a ✓ button. Click a row for the device's **history** (every milestone with date and time), optional **notes & to-dos** (e.g. "get passcode from detective"), its own priority and due date, and its details. Devices you hold but aren't examining can be marked **Not requested for exam**: they stay listed but stay off your queues until you request them. *Save & add another* makes logging a stack of items quick.
+  - **Case details:** local case #, outside agency and case #, lab request #, case agent, offense, tags, legal authority type and warrant #, tools (rolled up from the devices), and working notes.
+  - **Case log:** append-only and timestamped. It holds milestones, devices added or removed, detail edits, hold and archive, plus your own entries. Day-to-day clicks (bench, priority, to-dos) aren't logged.
+  - **On Hold** toggle with a reason (waiting on a warrant, passcode, the DA…).
 - **Close & archive.** The whole case folder moves to `data/archive/`, and a printable `case_summary.html` is written inside it. Archived cases are read-only and searchable, and you can reopen them.
-- **Global search** (press `/`) covers active and archived cases: case numbers, agents, serials/IMEIs, hashes, tools, tags and task text.
+- **Global search** (press `/`) covers active and archived cases: case numbers, agents, serials/IMEIs, hashes, tools, tags and to-dos.
 - Dark and light themes. Keyboard shortcuts: `N` new case, `/` search, `Esc` close a dialog, `Ctrl+Enter` save a log entry.
 
 ## Where your data lives
@@ -77,3 +75,11 @@ data/
 To keep the data somewhere else, such as an encrypted volume or a network share you back up, set the `CASETRACKER_DATA` environment variable to that folder before you start the app. To use a different port, set `CASETRACKER_PORT`.
 
 > `data/` is git-ignored so case data never gets committed.
+
+## Upgrading from 1.3 or earlier
+
+Your cases update automatically the first time 1.4 opens them:
+
+- Each device's old status becomes its stage. Received → Intake, Acquired → Processing, Analyzed → Reporting, Returned → Released, and Unable / Locked → Acquisition with a flagged to-do.
+- The old case-wide checklist is retired. Its items are saved as one entry in the case log, so nothing is silently lost.
+- Legal deadlines are no longer shown.
