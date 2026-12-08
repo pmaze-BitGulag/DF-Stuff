@@ -1089,7 +1089,9 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'add-note' && S.current) {
       const text = (new FormData(form).get('text') || '').trim(); if (!text) return;
       form.reset();
-      const entry = await api('POST', `cases/${S.current.id}/log`, { text });
+      let entry;
+      try { entry = await api('POST', `cases/${S.current.id}/log`, { text }); }
+      catch (x) { form.querySelector('[name=text]').value = text; throw x; } // don't lose what was typed
       S.log.push(entry);
       toast('Log entry added');
       render();
