@@ -203,6 +203,7 @@ function parseRoute() {
 async function onRoute() {
   S.route = parseRoute();
   $('#searchResults').hidden = true;
+  if (document.activeElement !== $('#globalSearch')) $('#globalSearch').value = '';
   if (S.route.name === 'case' || S.route.name === 'archived') {
     if (!S.current || S.current.id !== S.route.id) {
       try {
@@ -555,7 +556,7 @@ function viewCase() {
   const stIdx = stageIdx(c.stage);
   const nOpen = openTasks(c).length;
   const dbox = (key, label, warn = 7) => {
-    const d = daysUntil(c[key]);
+    const d = ro ? null : daysUntil(c[key]); // countdowns mean nothing once a case is closed
     const cls = key === 'receivedDate' ? '' : dueClass(d, warn);
     const cd = d === null ? '' : key === 'receivedDate' ? `<span class="countdown ok">${d === 0 ? 'today' : -d + 'd ago'}</span>` : `<span class="countdown ${cls}">${d < 0 ? `${-d}d past` : rel(d)}</span>`;
     return `<div class="date-box ${cls === 'ok' ? '' : cls}"><label>${label} ${cd}</label><input type="date" value="${esc(c[key])}" data-field="${key}" data-fk="f-${key}" ${dis}></div>`;
