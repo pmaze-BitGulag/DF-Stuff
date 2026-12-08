@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 APP_DIR = Path(__file__).resolve().parent
 # When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
 STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"
@@ -104,19 +104,25 @@ DEFAULT_SETTINGS = {
                     "SD / Memory Card", "Gaming Console", "Smartwatch / Wearable", "DVR / NVR", "Vehicle",
                     "Drone", "Cloud Account", "Optical Media", "Other"],
     "agencies": [],
+    # case-level work only; device work lives on each device
     "taskTemplate": [
         "Verify legal authority & scope",
-        "Photograph & document evidence",
-        "Acquire / image all devices",
-        "Verify hashes",
-        "Process extractions",
-        "Analyze & tag relevant artifacts",
         "Draft report",
         "Peer / technical review",
         "Deliver report & export to case agent",
         "Evidence return / retention",
     ],
+    # one-click steps offered on every device (free-form: add only what you're doing)
+    "deviceTaskPresets": [
+        "Photograph", "Acquire / image", "Verify hash", "Process", "Analyze", "Export / report", "Return / release",
+    ],
 }
+# the pre-1.3 case checklist mixed device work into the case; swap it out if the user never edited it
+OLD_TASK_TEMPLATE = [
+    "Verify legal authority & scope", "Photograph & document evidence", "Acquire / image all devices",
+    "Verify hashes", "Process extractions", "Analyze & tag relevant artifacts", "Draft report",
+    "Peer / technical review", "Deliver report & export to case agent", "Evidence return / retention",
+]
 
 FIELD_LABELS = {
     "title": "Title", "localCaseNo": "Local case #", "agency": "Outside agency",
@@ -175,6 +181,8 @@ def load_settings():
     s = read_json(SETTINGS_FILE, {}) or {}
     merged = dict(DEFAULT_SETTINGS)
     merged.update(s)
+    if merged.get("taskTemplate") == OLD_TASK_TEMPLATE:
+        merged["taskTemplate"] = list(DEFAULT_SETTINGS["taskTemplate"])
     return merged
 
 
@@ -325,6 +333,31 @@ def diff_case(old, new):
                     msgs.append(f"{device_label(d)}: notes edited")
                 else:
                     msgs.append(f"{device_label(d)} {label}: {o.get(f) or '(blank)'} → {d.get(f) or '(blank)'}")
+        dl = device_label(d)
+        if (o.get("priority") or "") != (d.get("priority") or ""):
+            msgs.append(f"{dl} priority: {fmt_val('priority', o.get('priority'))} → {fmt_val('priority', d.get('priority'))}")
+        if (o.get("due") or "") != (d.get("due") or ""):
+            msgs.append(f"{dl} due date: {o.get('due') or '(none)'} → {d.get('due') or '(none)'}")
+        if bool(o.get("bench")) != bool(d.get("bench")):
+            msgs.append(f"{dl}: {'put on the bench (working now)' if d.get('bench') else 'taken off the bench'}")
+        odt = {t["id"]: t for t in o.get("tasks") or [] if "id" in t}
+        ndt = {t["id"]: t for t in d.get("tasks") or [] if "id" in t}
+        for tid, t in ndt.items():
+            if tid not in odt:
+                msgs.append(f"{dl}: task added – {t.get('text', '')}")
+                continue
+            x = odt[tid]
+            if not x.get("done") and t.get("done"):
+                msgs.append(f"{dl}: task completed – {t.get('text', '')}")
+            elif x.get("done") and not t.get("done"):
+                msgs.append(f"{dl}: task reopened – {t.get('text', '')}")
+            if (x.get("text") or "") != (t.get("text") or ""):
+                msgs.append(f"{dl}: task renamed – {x.get('text', '')} → {t.get('text', '')}")
+            if (x.get("due") or "") != (t.get("due") or ""):
+                msgs.append(f"{dl}: task due date ({t.get('text', '')}) – {x.get('due') or '(none)'} → {t.get('due') or '(none)'}")
+        for tid, t in odt.items():
+            if tid not in ndt:
+                msgs.append(f"{dl}: task removed – {t.get('text', '')}")
         ot_, nt_ = set(o.get("tools") or []), set(d.get("tools") or [])
         for t in sorted(nt_ - ot_):
             msgs.append(f"{device_label(d)}: tool used – {t}")
@@ -374,6 +407,10 @@ def render_summary(case, log):
         f"<td>{e(d.get('acquisition'))}</td><td>{e(', '.join(d.get('tools') or []))}</td>"
         f"<td class='mono'>{e(d.get('hash'))}</td></tr>"
         + (f"<tr class='sub'><td></td><td colspan='7'>{e(d.get('notes'))}</td></tr>" if d.get("notes") else "")
+        + ("<tr class='sub'><td></td><td colspan='7'>" + "<br>".join(
+            f"{'☑' if t.get('done') else '☐'} {e(t.get('text'))}"
+            + (f" – done {e((t.get('completedAt') or '')[:10])}" if t.get("done") else (f" (due {e(t.get('due'))})" if t.get("due") else ""))
+            for t in d.get("tasks") or []) + "</td></tr>" if d.get("tasks") else "")
         for d in case.get("devices") or []
     ) or "<tr><td colspan='8'>No devices recorded.</td></tr>"
     tasks = "".join(

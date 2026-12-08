@@ -721,3 +721,67 @@ body.sph-lock { overflow: hidden; }
 .sd-g { flex: 1 1 0; min-width: 0; padding: 5px 8px 5px 5px; gap: 6px; }
 .sd-g small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-g > div { min-width: 0; overflow: hidden; }
+
+/* ---------- Devices tab (per-device work) ---------- */
+.seg button .c { margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--ring-track); color: var(--muted); }
+.seg button.on .c { background: var(--accent-soft); color: var(--accent); }
+.dv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.dv-search { position: relative; flex: 1; min-width: 200px; max-width: 340px; }
+.dv-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--faint, var(--muted)); pointer-events: none; }
+.dv-search .input { padding-left: 32px; width: 100%; }
+.dv-list { display: flex; flex-direction: column; gap: 6px; }
+.dv { border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); transition: border-color 0.15s, box-shadow 0.15s; position: relative; overflow: hidden; }
+.dv::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--pc, transparent); opacity: 0.85; }
+.dv:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.dv.bench { border-color: color-mix(in srgb, #ffd23f 45%, var(--border)); box-shadow: 0 0 0 1px color-mix(in srgb, #ffd23f 18%, transparent), 0 6px 24px -12px #ffd23f80; }
+.dv.open { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.dv.finished { opacity: 0.62; }
+.dv-row { display: grid; grid-template-columns: 34px 28px minmax(150px, 1.1fr) minmax(160px, 2fr) 96px 86px auto auto 16px; align-items: center; gap: 12px; padding: 9px 12px 9px 10px; cursor: pointer; }
+.dv-bench { width: 30px; height: 30px; border-radius: 9px; border: 1px dashed var(--border); background: none; cursor: pointer; font-size: 14px; filter: grayscale(1); opacity: 0.45; transition: all 0.15s; }
+.dv-bench:hover:not(:disabled) { opacity: 0.9; filter: none; border-style: solid; }
+.dv-bench.on { filter: none; opacity: 1; border: 1px solid #ffd23f; background: color-mix(in srgb, #ffd23f 16%, transparent); box-shadow: 0 0 12px -2px #ffd23f90; }
+.dv-ico svg { width: 20px; height: 20px; color: var(--accent); }
+.dv-id { display: flex; flex-direction: column; min-width: 0; }
+.dv-id b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-id span { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-next { font-size: 12.5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-next .faint { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.6px; margin-right: 4px; }
+.dv-next .flag { color: var(--warn); margin-right: 3px; }
+.dv-prog { position: relative; height: 18px; border-radius: 9px; background: var(--ring-track); overflow: hidden; }
+.dv-prog i { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--ok) 55%, transparent), var(--ok)); border-radius: 9px; }
+.dv-prog span { position: relative; display: block; text-align: center; font-size: 11px; line-height: 18px; font-weight: 700; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; }
+.dv-chev { color: var(--muted); font-size: 12px; }
+.dv-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 18px; padding: 6px 16px 16px 54px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 50%, transparent); }
+.dv-tasks { padding-top: 10px; min-width: 0; }
+.dv-side { padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.dv-side .seg.prio { flex-wrap: wrap; }
+.dv-presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 10px; font-size: 12px; }
+.chip-btn { border: 1px solid var(--border); background: var(--panel2); color: var(--text); border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; transition: all 0.12s; }
+.chip-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 1100px) {
+  .dv-row { grid-template-columns: 34px 24px minmax(120px, 1fr) minmax(120px, 1.5fr) 80px auto 16px; }
+  .dv-due, .dv-st { display: none; }
+  .dv-body { grid-template-columns: 1fr; padding-left: 16px; }
+}
+
+/* device chip used in queues / task rows */
+.dev-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 1px 8px 1px 7px; border-radius: 10px; vertical-align: 1px; white-space: nowrap;
+  color: var(--pc, var(--accent)); background: color-mix(in srgb, var(--pc, var(--accent)) 12%, transparent); border: 1px solid color-mix(in srgb, var(--pc, var(--accent)) 32%, transparent); }
+.dev-chip span { font-weight: 400; color: var(--muted); }
+.dev-chip.bench { box-shadow: 0 0 10px -3px #ffd23f; border-color: #ffd23f80; }
+.dev-chip b { color: #ffd23f; font-weight: 400; }
+.dev-chip.lg { font-size: 12.5px; padding: 3px 10px; }
+
+/* dashboard: on my bench */
+.bench-card { border-color: color-mix(in srgb, #ffd23f 30%, var(--border)); }
+.bn-row { display: grid; grid-template-columns: 30px 1fr 44px; gap: 12px; align-items: center; padding: 9px 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; position: relative; }
+.bn-row + .bn-row { margin-top: 4px; }
+.bn-row:hover { background: var(--panel2); border-color: var(--border); }
+.bn-row::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--pc); }
+.bn-ico svg { width: 22px; height: 22px; color: #ffd23f; filter: drop-shadow(0 0 6px #ffd23f70); }
+.bn-txt { min-width: 0; font-size: 13px; }
+.bn-case { margin-top: 2px; font-size: 12px; }
+.bn-next { margin-top: 3px; font-size: 12.5px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bn-prog { position: relative; width: 40px; height: 40px; }
+.bn-prog svg { width: 40px; height: 40px; }
+.bn-prog span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10.5px; font-weight: 600; }

@@ -10,12 +10,32 @@ d=lambda n:(datetime.date.today()+datetime.timedelta(days=n)).isoformat()
 call("PUT","settings",{"examiner":"Det. Examiner","unit":"Digital Forensics Unit"})
 tid=iter(range(1000))
 def T(text,done=False,due="",flag=False): return {"id":f"t{next(tid)}","text":text,"done":done,"due":due,"flag":flag}
+
+random.seed(7)
+P=["Photograph","Acquire / image","Verify hash","Process","Analyze"]
+kinds=[("Mobile Phone","Apple iPhone 13"),("Mobile Phone","Samsung Galaxy A54"),("Laptop","Lenovo ThinkPad T14"),("USB Flash Drive","Kingston 32GB"),("External HDD","WD My Passport 2TB"),("SD Card","SanDisk Ultra 128GB"),("Tablet","iPad Air"),("Desktop","Custom tower")]
+BIG=[]
+for i in range(24):
+    ty,mm=kinds[i%len(kinds)]; n=random.choice([0,0,1,2,3,3,4,5])
+    st=["received","received","acquired","acquired","processing","analyzed"][min(n,5)] if n else "received"
+    ts=[T(x,True) for x in P[:n]]+([T(P[n],due=d(random.choice([-2,1,3,7,14])) if random.random()<.4 else "")] if n<5 else [])
+    dv=dict(id=f"d{i+1}",item=str(i+1),type=ty,makeModel=mm,status=st,tasks=ts if (n or i%3==0) else [])
+    if i in (4,11): dv["priority"]="high"; dv["due"]=d(3 if i==4 else -1)
+    if i in (4,): dv["bench"]=True
+    if i in (17,20): dv["priority"]="low"
+    BIG.append(dv)
 cases=[
  dict(title="Doe – Child Exploitation",localCaseNo="26-004512",agency="State Police",agencyCaseNo="SP-26-11873",caseAgent="Tpr. R. Alvarez",offense="CSAM",priority="critical",stage="analysis",dueDate=d(2),legalAuthority="Search Warrant",authorityRef="SW-2026-3391",authorityExpires=d(1),tools=["Griffeye Analyze DI"],tags=["ICAC"],
-   devices=[dict(id="d1",item="1",type="Mobile Phone",makeModel="Apple iPhone 15 Pro",serial="IMEI 356789104455621",status="analyzed",lockState="Locked - AFU",acquisition="Full File System",tools=["GrayKey","Cellebrite Physical Analyzer"],hash="SHA256 9f2c…a41b"),
-            dict(id="d2",item="2",type="Laptop",makeModel="Dell XPS 13",serial="CN-0X9H3K",status="processing",acquisition="E01 Image",tools=["FTK Imager","Magnet AXIOM"]),
-            dict(id="d3",item="3",type="USB Flash Drive",makeModel="SanDisk 64GB",status="acquired",acquisition="E01 Image",tools=["FTK Imager"])],
-   tasks=[T("Verify legal authority & scope",True),T("Acquire / image all devices",True),T("Tag CSAM series in Griffeye",due=d(-1),flag=True),T("Process laptop in AXIOM",due=d(1)),T("Draft report",due=d(2))]),
+   devices=[dict(id="d1",item="1",type="Mobile Phone",makeModel="Apple iPhone 15 Pro",serial="IMEI 356789104455621",status="analyzed",lockState="Locked - AFU",acquisition="Full File System",tools=["GrayKey","Cellebrite Physical Analyzer"],hash="SHA256 9f2c…a41b",
+              tasks=[T("Photograph",True),T("Acquire / image",True),T("Verify hash",True),T("Chat logs 9/1–10/15 for detention hearing",due=d(-1),flag=True)],bench=True),
+            dict(id="d2",item="2",type="Laptop",makeModel="Dell XPS 13",serial="CN-0X9H3K",status="processing",acquisition="E01 Image",tools=["FTK Imager","Magnet AXIOM"],priority="high",due=d(6),
+              tasks=[T("Photograph",True),T("Acquire / image",True),T("Verify hash",True),T("Process in AXIOM",due=d(1))]),
+            dict(id="d3",item="3",type="USB Flash Drive",makeModel="SanDisk 64GB",status="acquired",acquisition="E01 Image",tools=["FTK Imager"],priority="low",
+              tasks=[T("Photograph",True),T("Acquire / image",True),T("Verify hash")])],
+   tasks=[T("Verify legal authority & scope",True),T("Tag CSAM series in Griffeye",due=d(-1),flag=True),T("Draft report",due=d(2))]),
+ dict(title="Rivera – Multi-device fraud ring",localCaseNo="26-005120",agency="State Police",agencyCaseNo="SP-26-12240",caseAgent="Det. A. Shah",offense="Fraud",priority="medium",stage="acquisition",dueDate=d(40),legalAuthority="Search Warrant",authorityRef="SW-2026-3710",
+   devices=BIG,
+   tasks=[T("Verify legal authority & scope",True),T("Draft report")]),
  dict(title="Smith Homicide",localCaseNo="26-003980",agency="County Sheriff",agencyCaseNo="CSO-26-0442",caseAgent="Det. K. Moore",offense="Homicide",priority="high",stage="reporting",dueDate=d(5),courtDate=d(12),legalAuthority="Search Warrant",
    devices=[dict(id="d1",item="4A",type="Mobile Phone",makeModel="Samsung Galaxy S24",status="analyzed",acquisition="Full File System",tools=["Cellebrite Premium"])],
    tasks=[T("Location timeline 10/12–10/14",True),T("Draft report",due=d(3)),T("Peer / technical review",due=d(5))]),

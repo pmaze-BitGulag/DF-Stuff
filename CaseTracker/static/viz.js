@@ -96,6 +96,7 @@ function nearestDeadline(c) {
   push(c.authorityExpires, 'Legal', c.legalAuthority || 'Legal deadline');
   push(c.courtDate, 'Court', 'Court date');
   for (const t of openTasks(c)) push(t.due, 'Task', t.text);
+  for (const d of c.devices || []) if (!DONE_DEV.includes(d.status)) push(d.due, 'Device', devName(d) + ' due');
   if (!cand.length) return null;
   // a legal deadline far in the past is usually satisfied; don't let it pin a case to "overdue" forever
   const relevant = cand.filter((x) => !(x.kind === 'Legal' && x.d < -2));
@@ -452,6 +453,7 @@ function runway(cases, opts = {}) {
     mk(c.authorityExpires, 'legal', (c.legalAuthority || 'Legal') + ' deadline ' + fmtDate(c.authorityExpires));
     mk(c.courtDate, 'court', 'Court ' + fmtDate(c.courtDate));
     for (const t of openTasks(c)) mk(t.due, 'task', 'Task: ' + t.text + ' — ' + fmtDate(t.due));
+    for (const d of c.devices || []) if (!DONE_DEV.includes(d.status)) mk(d.due, 'task', devName(d) + ' due — ' + fmtDate(d.due));
     const l = x(Math.min(startD, end)), r = x(end) + 100 / span;
     return `<div class="rw-lane" data-action="open-case" data-id="${c.id}">
       <div class="rw-name">${sigil(c, 22)}${caseLabel(c)}</div>
@@ -1001,8 +1003,9 @@ function sphereDetail(c) {
   const si = stageIdx(c.stage);
   const pipe = S.meta.stages.map((st, i) => `<i class="${i < si ? 'done' : i === si ? 'cur' : ''}" title="${esc(st.label)}"></i>`).join('');
   const gauge = (d, label, col) => `<div class="sd-g">${ringGauge(d, 30, d !== null && d < 0 ? PC.critical : col, 38, '')}<div><small>${label}</small><b class="${d !== null && d < 0 ? 'bad' : ''}">${d === null ? '—' : d < 0 ? `${-d}d over` : d === 0 ? 'today' : `${d}d`}</b></div></div>`;
-  const devs = (c.devices || []).slice(0, 6).map((d) => `<div class="sd-dev"><span>${esc(d.item ? 'Item ' + d.item : d.type || 'Device')}</span><span class="muted">${esc(d.makeModel || d.type || '')}</span><span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`).join('');
-  const tasks = sortTasks(openTasks(c)).slice(0, 5).map((t) => { const d = daysUntil(t.due); return `<label class="sd-task"><input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-task="${t.id}"><span>${t.flag ? '⚑ ' : ''}${esc(t.text)}</span>${d !== null ? `<em class="${d < 0 ? 'bad' : d <= 1 ? 'warn' : ''}">${d < 0 ? `${-d}d over` : d === 0 ? 'today' : `${d}d`}</em>` : ''}</label>`; }).join('');
+  const devs = (c.devices || []).slice().sort((a, b) => (b.bench ? 1 : 0) - (a.bench ? 1 : 0)).slice(0, 6).map((d) => `<div class="sd-dev"><span>${d.bench ? '⚡ ' : ''}${esc(devName(d))} <em>${devTasks(d).filter((t) => t.done).length}/${devTasks(d).length}</em></span><span class="muted">${esc(d.makeModel || d.type || '')}</span><span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`).join('');
+  const ord = (t) => { const dv = t._dev && findDev(c, t._dev); return dv && dv.bench ? 0 : 1; };
+  const tasks = sortTasks(openTasks(c)).sort((a, b) => ord(a) - ord(b)).slice(0, 6).map((t) => { const d = daysUntil(t.due); return `<label class="sd-task"><input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}"><span>${t.flag ? '⚑ ' : ''}${esc(t.text)}${t._dev ? ' ' + devChip(c, t._dev) : ''}</span>${d !== null ? `<em class="${d < 0 ? 'bad' : d <= 1 ? 'warn' : ''}">${d < 0 ? `${-d}d over` : d === 0 ? 'today' : `${d}d`}</em>` : ''}</label>`; }).join('');
   return `<div class="sd-inner" style="--h:${caseHue(c)};--pc:${PC[c.priority]}">
     <div class="sd-top">${sigil(c, 46, 'hero-sigil')}<div style="min-width:0;flex:1"><div class="sd-no">${esc(leadNo(c) || caseName(c))}</div>${leadNo(c) && caseName(c) ? `<div class="sd-name">${esc(caseName(c))}</div>` : ''}<div class="sd-sub">${caseSub(c)}</div></div>
       <button class="sd-x" data-sph="back" title="Back out (Esc)">✕</button></div>

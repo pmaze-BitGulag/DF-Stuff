@@ -88,7 +88,22 @@ function caseSub(c) {
   if (c.caseAgent) bits.push(esc(c.caseAgent));
   return bits.join('<span class="faint"> · </span>');
 }
-const openTasks = (c) => (c.tasks || []).filter((t) => !t.done);
+// Work lives in two places: case-level tasks (legal, report, delivery) and each device's own task list.
+// openTasks() returns both; device tasks come back as copies tagged with _dev (the device id).
+const caseOpenTasks = (c) => (c.tasks || []).filter((t) => !t.done);
+const devName = (d) => (d.item ? 'Item ' + d.item : d.type || 'Device');
+const devDesc = (d) => [d.item ? d.type : '', d.makeModel].filter(Boolean).join(' · ');
+const devPrio = (c, d) => d.priority || c.priority;
+const devTasks = (d) => d.tasks || [];
+const devOpenTasks = (d) => devTasks(d).filter((t) => !t.done).map((t) => ({ ...t, _dev: d.id }));
+const openTasks = (c) => [...caseOpenTasks(c), ...(c.devices || []).flatMap(devOpenTasks)];
+const allTasksCount = (c) => (c.tasks || []).length + (c.devices || []).reduce((n, d) => n + devTasks(d).length, 0);
+const findDev = (c, id) => (c.devices || []).find((d) => d.id === id);
+// little "Item 7 · SanDisk" chip shown next to device tasks
+function devChip(c, devId, cls = '') {
+  const d = findDev(c, devId); if (!d) return '';
+  return `<span class="dev-chip ${cls} ${d.bench ? 'bench' : ''}" style="--pc:var(--p-${devPrio(c, d)})">${d.bench ? '<b>⚡</b>' : ''}${esc(devName(d))}${devDesc(d) ? `<span>${esc(devDesc(d))}</span>` : ''}</span>`;
+}
 const allTools = (c) => [...new Set([...(c.tools || []), ...(c.devices || []).flatMap((d) => d.tools || [])])].sort();
 const isArchived = (c) => c && c._where === 'archive';
 const DONE_DEV = ['analyzed', 'returned', 'unable'];
@@ -123,6 +138,12 @@ function urgency(c) {
   if (cd !== null && cd >= 0 && cd <= 21) { s += cd <= 7 ? 45 : 25; why.push([cd <= 7 ? 'bad' : 'warn', `Court ${rel(cd)}`]); }
   const od = openTasks(c).filter((t) => t.due && daysUntil(t.due) < 0).length;
   if (od) { s += 15 * od; why.push(['bad', `${od} overdue task${od > 1 ? 's' : ''}`]); }
+  const bench = (c.devices || []).filter((d) => d.bench).length;
+  if (bench) { s += 25; why.push(['accent', `⚡ ${bench} device${bench > 1 ? 's' : ''} on bench`]); }
+  const devDue = (c.devices || []).filter((d) => !DONE_DEV.includes(d.status)).map((d) => daysUntil(d.due)).filter((x) => x !== null);
+  const devOver = devDue.filter((x) => x < 0).length, devSoon = devDue.filter((x) => x >= 0 && x <= 3).length;
+  if (devOver) { s += 20 * devOver; why.push(['bad', `${devOver} device${devOver > 1 ? 's' : ''} overdue`]); }
+  else if (devSoon) { s += 15; why.push(['warn', `${devSoon} device${devSoon > 1 ? 's' : ''} due soon`]); }
   if (c.onHold) { s -= 40; why.push(['warn', 'On hold' + (c.holdReason ? ': ' + c.holdReason : '')]); }
   if (c.pinned) { s += 500; why.unshift(['accent', '📌 Pinned']); }
   return { score: s, why };
@@ -130,6 +151,7 @@ function urgency(c) {
 
 // ---------------------------------------------------------------------------- icons
 const ICONS = {
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   dash: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   board: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
@@ -281,13 +303,20 @@ function renderNav() {
 
 // ---------------------------------------------------------------------------- dashboard
 function allOpenTasksOrdered() {
-  return S.cases.flatMap((c) => openTasks(c).map((t) => ({ t, c, d: t.due ? daysUntil(t.due) : null, u: urgency(c).score })))
+  return S.cases.filter((c) => !c.onHold).flatMap((c) => { const u = urgency(c).score; return openTasks(c).map((t) => {
+    const dv = t._dev ? findDev(c, t._dev) : null;
+    const dd = dv && dv.due ? daysUntil(dv.due) : null;
+    const d = t.due ? daysUntil(t.due) : dd;                  // a device's due date counts for its tasks
+    return { t, c, dv, d, bench: !!(dv && dv.bench), p: PRIO_W[dv ? devPrio(c, dv) : c.priority] ?? 30, u };
+  }); })
     .sort((a, b) => {
       const oa = a.d !== null && a.d < 0, ob = b.d !== null && b.d < 0;
       if (oa !== ob) return oa ? -1 : 1;                       // overdue first
-      if (!!a.t.flag !== !!b.t.flag) return a.t.flag ? -1 : 1;   // then flagged
+      if (a.bench !== b.bench) return a.bench ? -1 : 1;        // then what's on my bench
+      if (!!a.t.flag !== !!b.t.flag) return a.t.flag ? -1 : 1; // then flagged
       const da = a.d ?? 9999, db = b.d ?? 9999;
       if (da !== db) return da - db;                           // then soonest due
+      if (a.p !== b.p) return b.p - a.p;                       // then device / case priority
       return b.u - a.u;                                        // then most urgent case
     });
 }
@@ -345,6 +374,7 @@ function viewDashboard() {
     </div>
     <div class="dash-col">
       ${nextActionCard(tasks[0])}
+      ${benchCard()}
       <div class="card">${missionQueue(tasks.slice(1))}</div>
     </div>
   </div>
@@ -368,24 +398,43 @@ function nextActionCard(x) {
   return `<div class="card hud next-card" data-case-id="${c.id}" style="--hc:${heat(d)}">
     <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(d)}">${t.flag ? '⚑ ' : ''}${dueText(d)}</span></div>
     <div class="na-text">${esc(t.text)}</div>
+    ${t._dev ? `<div style="margin:-4px 0 10px">${devChip(c, t._dev, 'lg')}</div>` : ''}
     <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${prioPill(c.priority)}</div>
     <div class="row" style="margin-top:14px;gap:8px">
-      <button class="btn primary" data-action="complete-task" data-case="${c.id}" data-task="${t.id}">${icon('check')}Done</button>
+      <button class="btn primary" data-action="complete-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}">${icon('check')}Done</button>
       <button class="btn" data-action="open-case" data-id="${c.id}">Open case</button>
       <span class="grow"></span>
-      <button class="btn icon ghost" title="Edit / reschedule" data-action="edit-task" data-case="${c.id}" data-task="${t.id}">${icon('edit')}</button>
+      <button class="btn icon ghost" title="Edit / reschedule" data-action="edit-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}">${icon('edit')}</button>
     </div>
+  </div>`;
+}
+
+// what's physically on my bench right now, across every case
+function benchCard() {
+  const items = S.cases.flatMap((c) => (c.devices || []).filter((d) => d.bench).map((d) => ({ c, d })))
+    .sort((a, b) => (PRIO_W[devPrio(b.c, b.d)] ?? 30) - (PRIO_W[devPrio(a.c, a.d)] ?? 30));
+  return `<div class="card bench-card"><div class="card-head"><h3>⚡ On My Bench</h3><span class="hint">${items.length ? `${items.length} device${items.length > 1 ? 's' : ''} in hand` : 'devices you are working now'}</span></div>
+    ${items.length ? items.map(({ c, d }) => {
+      const all = devTasks(d), ot = sortTasks(devOpenTasks(d)), done = all.length - ot.length, pr = devPrio(c, d);
+      return `<div class="bn-row" data-action="open-device" data-id="${c.id}" data-dev="${d.id}" data-case-id="${c.id}" style="--pc:var(--p-${pr})">
+        <span class="bn-ico">${icon(deviceIcon(d.type))}</span>
+        <div class="bn-txt"><div><b>${esc(devName(d))}</b> <span class="muted">${esc(d.makeModel || d.type || '')}</span></div>
+          <div class="bn-case">${caseLabel(c, 'sm')}</div>
+          ${ot[0] ? `<div class="bn-next">→ ${esc(ot[0].text)}</div>` : '<div class="bn-next faint">No open tasks — add the next step</div>'}</div>
+        <div class="bn-prog"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="var(--ring-track)" stroke-width="3.5"/><circle cx="18" cy="18" r="15" fill="none" stroke="var(--pc)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${(all.length ? done / all.length : 0) * 94.2} 94.2" transform="rotate(-90 18 18)"/></svg><span>${done}/${all.length}</span></div>
+      </div>`;
+    }).join('') : `<div class="faint" style="font-size:12.5px;padding:4px 2px 2px">Open a case's <b>Devices</b> tab and tap <b>⚡</b> on the devices you're working. They'll show here and jump to the top of your queue.</div>`}
   </div>`;
 }
 
 function missionQueue(list) {
   const lim = S.showAllTasks ? list.length : 9;
-  return `<div class="card-head"><h3>Mission Queue</h3><span class="hint">in order · overdue → flagged → soonest</span></div>
+  return `<div class="card-head"><h3>Mission Queue</h3><span class="hint">overdue → ⚡ bench → flagged → soonest</span></div>
     ${list.length ? list.slice(0, lim).map(({ t, c, d }, i) => `<div class="mq-row" data-case-id="${c.id}" style="--hc:${heat(d)}">
       <span class="mq-n">${i + 2}</span>
-      <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-task="${t.id}" title="Mark done">
+      <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-dev="${t._dev || ''}" data-task="${t.id}" title="Mark done">
       <div class="mq-txt"><div>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</div>
-        <div class="mq-case" data-action="open-case" data-id="${c.id}">${sigil(c, 14)}${caseLabel(c, 'sm')}</div></div>
+        <div class="mq-case" ${t._dev ? `data-action="open-device" data-id="${c.id}" data-dev="${t._dev}"` : `data-action="open-case" data-id="${c.id}"`}>${sigil(c, 14)}${caseLabel(c, 'sm')}${t._dev ? devChip(c, t._dev) : ''}</div></div>
       <span class="mq-due">${dueText(d)}</span>
     </div>`).join('') : '<div class="empty" style="padding:16px">Nothing else queued.</div>'}
     ${list.length > 9 ? `<div style="text-align:center;margin-top:8px"><button class="btn sm ghost" data-action="toggle-all-tasks">${S.showAllTasks ? 'Show fewer' : `Show all ${list.length}`}</button></div>` : ''}`;
@@ -414,25 +463,27 @@ function focusItem(c, u, i) {
       <div class="t">${caseLabel(c)} ${prioPill(c.priority)}</div>
       <div class="meta">${caseSub(c) || '<span class="faint">No agency / agent yet</span>'}</div>
       ${u.why.length ? `<div class="why">${whyPills(u.why)}</div>` : ''}
-      ${nt ? `<div class="next"><b>Next:</b> ${nt.flag ? '<span class="flag">⚑</span> ' : ''}${esc(nt.text)}${nt.due ? ` <span class="muted">· ${rel(daysUntil(nt.due))}</span>` : ''}</div>` : ''}
+      ${nt ? `<div class="next"><b>Next:</b> ${nt.flag ? '<span class="flag">⚑</span> ' : ''}${esc(nt.text)}${nt._dev ? ' ' + devChip(c, nt._dev) : ''}${nt.due ? ` <span class="muted">· ${rel(daysUntil(nt.due))}</span>` : ''}</div>` : ''}
     </div>
     <div>${stageMini(c)}</div>
   </div>`;
 }
 
-function taskRow(t, c, showCase, readonly) {
+function taskRow(t, c, showCase, readonly, showDev = true) {
   const d = t.due ? daysUntil(t.due) : null;
+  const dv = t._dev || '';
   return `<div class="task-row ${t.done ? 'done' : ''}">
-    <input type="checkbox" class="check" ${t.done ? 'checked' : ''} ${readonly ? 'disabled' : ''} data-action="toggle-task" data-case="${c.id}" data-task="${t.id}">
+    <input type="checkbox" class="check" ${t.done ? 'checked' : ''} ${readonly ? 'disabled' : ''} data-action="toggle-task" data-case="${c.id}" data-dev="${dv}" data-task="${t.id}">
     <div class="txt"><span>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</span>
       ${d !== null && !t.done ? ` <span class="pill ${dueClass(d, 3)}" style="margin-left:4px">${d < 0 ? `${-d}d overdue` : 'Due ' + rel(d)}</span>` : ''}
       ${t.done && t.completedAt ? ` <span class="faint" style="font-size:12px">done ${fmtDate(t.completedAt.slice(0, 10))}</span>` : ''}
+      ${dv && showDev ? ' ' + devChip(c, dv) : ''}
       ${showCase ? `<div class="case" data-action="open-case" data-id="${c.id}">${caseLabel(c, 'sm')}</div>` : ''}
     </div>
     ${readonly ? '' : `<div class="acts">
-      <button class="btn icon ghost sm" title="Flag as important" data-action="flag-task" data-case="${c.id}" data-task="${t.id}">${icon('flag')}</button>
-      <button class="btn icon ghost sm" title="Edit" data-action="edit-task" data-case="${c.id}" data-task="${t.id}">${icon('edit')}</button>
-      ${showCase ? '' : `<button class="btn icon ghost sm" title="Delete" data-action="delete-task" data-case="${c.id}" data-task="${t.id}">${icon('trash')}</button>`}
+      <button class="btn icon ghost sm" title="Flag as important" data-action="flag-task" data-case="${c.id}" data-dev="${dv}" data-task="${t.id}">${icon('flag')}</button>
+      <button class="btn icon ghost sm" title="Edit" data-action="edit-task" data-case="${c.id}" data-dev="${dv}" data-task="${t.id}">${icon('edit')}</button>
+      ${showCase ? '' : `<button class="btn icon ghost sm" title="Delete" data-action="delete-task" data-case="${c.id}" data-dev="${dv}" data-task="${t.id}">${icon('trash')}</button>`}
     </div>`}
   </div>`;
 }
@@ -499,7 +550,8 @@ function caseMatches(c, q) {
   if (!q) return true;
   const hay = [c.title, c.localCaseNo, c.agencyCaseNo, c.labRequestNo, c.agency, c.caseAgent, c.offense, c.authorityRef, c.notes, c.disposition,
     ...(c.tags || []), ...(c.tools || []),
-    ...(c.devices || []).flatMap((d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, ...(d.tools || [])])].join(' ').toLowerCase();
+    ...(c.devices || []).flatMap((d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, d.notes, ...(d.tools || []), ...devTasks(d).map((t) => t.text)]),
+    ...(c.tasks || []).map((t) => t.text)].join(' ').toLowerCase();
   return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
 }
 function viewCases() {
@@ -525,7 +577,7 @@ function viewCases() {
       ${th('score', 'Rank')}${th('title', 'Case')}${th('prio', 'Priority')}${th('stage', 'Stage')}${th('agency', 'Agency')}<th>Devices</th><th>Tasks</th>${th('due', 'Due')}${th('updated', 'Updated')}
     </tr></thead><tbody>
     ${rows.map(({ c, u }, i) => {
-      const dd = daysUntil(c.dueDate); const tt = (c.tasks || []).length; const td = tt - openTasks(c).length;
+      const dd = daysUntil(c.dueDate); const tt = allTasksCount(c); const td = tt - openTasks(c).length;
       return `<tr data-action="open-case" data-id="${c.id}">
         <td class="muted">${L.sort === 'score' && L.dir === 1 ? i + 1 : ''}${c.pinned ? ' 📌' : ''}</td>
         <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${caseLabel(c)}</div><div class="muted" style="font-size:12px">${caseSub(c)}</div></div></div></td>
@@ -569,7 +621,8 @@ function viewSettings() {
     <div class="grid2">
       <div class="card">${ta('tools', 'Forensic tools', 'Suggested when logging tools on a case or device.')}</div>
       <div class="card">${ta('deviceTypes', 'Device types', 'Suggested when adding devices.')}</div>
-      <div class="card">${ta('taskTemplate', 'Standard task checklist', 'Added to new cases (optional) or via “Add standard checklist”.')}</div>
+      <div class="card">${ta('taskTemplate', 'Case checklist (case-level work)', 'Added to new cases (optional) or via “Add case checklist”. Keep device work out of this — each device has its own tasks.')}</div>
+      <div class="card">${ta('deviceTaskPresets', 'Device quick-add steps', 'One-tap buttons on every device, e.g. Photograph, Acquire / image, Verify hash. Add only the ones you are actually doing.')}</div>
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
@@ -596,7 +649,7 @@ function viewCase() {
   const base = ro ? `#/archived/${c.id}` : `#/case/${c.id}`;
   const dis = ro ? 'disabled' : '';
   const stIdx = stageIdx(c.stage);
-  const nOpen = openTasks(c).length;
+  const nOpen = caseOpenTasks(c).length;
   const dbox = (key, label, warn = 7) => {
     const d = ro ? null : daysUntil(c[key]); // countdowns mean nothing once a case is closed
     const cls = key === 'receivedDate' ? '' : dueClass(d, warn);
@@ -646,7 +699,7 @@ function viewCase() {
     </div>
   </div>
   <div class="tabs">
-    ${[['overview', 'Overview'], ['devices', 'Devices', (c.devices || []).length], ['tasks', 'Tasks', nOpen], ['log', 'Case Log', S.log.length]]
+    ${[['overview', 'Overview'], ['devices', 'Devices', (c.devices || []).length], ['tasks', 'Case tasks', nOpen], ['log', 'Case Log', S.log.length]]
       .map(([k, l, n]) => `<a class="tab ${tab === k ? 'on' : ''}" href="${base}/${k}">${l}${n !== undefined ? `<span class="c">${n}</span>` : ''}</a>`).join('')}
   </div>`;
 
@@ -658,7 +711,10 @@ function caseOverview(c, ro) {
   const dis = ro ? 'disabled' : '';
   const f = (key, label, ph = '', list = '') => `<div class="field"><label>${label}</label><input class="input" value="${esc(c[key])}" placeholder="${esc(ph)}" data-field="${key}" data-fk="f-${key}" ${list ? `list="${list}"` : ''} ${dis}></div>`;
   const devTools = (c.devices || []).flatMap((d) => d.tools || []).filter((t) => !(c.tools || []).includes(t));
-  const ot = sortTasks(openTasks(c));
+  const ot = sortTasks(caseOpenTasks(c));
+  const devs = (c.devices || []).slice().sort((a, b) => cmpKeys(devSortKey(c, a), devSortKey(c, b)));
+  const benchN = devs.filter((d) => d.bench).length, doneN = devs.filter((d) => DONE_DEV.includes(d.status)).length;
+  const showDevs = devs.filter((d) => d.bench || devOpenTasks(d).length).slice(0, 8);
   return `<div class="case-grid">
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
       <div class="card"><div class="card-head"><h3>Case Information</h3></div>
@@ -683,14 +739,16 @@ function caseOverview(c, ro) {
         <textarea class="input" rows="9" data-field="notes" data-fk="f-notes" placeholder="Passcodes tried, what the agent is looking for, keywords, timeline notes…" ${dis}>${esc(c.notes)}</textarea></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
-      <div class="card"><div class="card-head"><h3>Open Tasks</h3><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/tasks">All →</a></span></div>
+      <div class="card"><div class="card-head"><h3>Case Tasks</h3><span class="hint">case-level</span><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/tasks">All →</a></span></div>
         ${ro ? '' : addTaskForm(true)}
         ${ot.map((t) => taskRow(t, c, false, ro)).join('') || '<div class="empty" style="padding:14px">No open tasks.</div>'}</div>
-      <div class="card"><div class="card-head"><h3>Devices</h3><span class="right">${ro ? '' : `<button class="btn sm" data-action="add-device">${icon('plus')}Add</button>`}</span></div>
-        ${(c.devices || []).map((d) => `<div class="task-row" style="cursor:pointer;align-items:center" data-action="edit-device" data-dev="${d.id}">
-          <span style="color:var(--accent);display:flex">${icon(deviceIcon(d.type)).replace('<svg', '<svg width="18" height="18"')}</span>
-          <div class="txt"><b>${esc(d.item ? 'Item ' + d.item : d.type || 'Device')}</b> <span class="muted">${esc(d.makeModel || (d.item ? d.type : ''))}</span></div>
-          <span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`).join('') || '<div class="empty" style="padding:14px">No devices yet.</div>'}</div>
+      <div class="card"><div class="card-head"><h3>Devices</h3><span class="hint">${devs.length} total · ${benchN} on bench · ${doneN} done</span><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/devices">All →</a></span></div>
+        ${showDevs.map((d) => { const nt = sortTasks(devOpenTasks(d))[0]; return `<div class="task-row" style="cursor:pointer;align-items:center" data-action="open-device" data-id="${c.id}" data-dev="${d.id}">
+          <span style="color:${d.bench ? 'var(--p-high)' : 'var(--accent)'};display:flex">${d.bench ? '⚡' : icon(deviceIcon(d.type)).replace('<svg', '<svg width="18" height="18"')}</span>
+          <div class="txt"><b>${esc(devName(d))}</b> <span class="muted">${esc(d.makeModel || '')}</span>${nt ? `<div class="faint" style="font-size:12px">Next: ${esc(nt.text)}</div>` : ''}</div>
+          <span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>`; }).join('')
+          || `<div class="empty" style="padding:14px">${devs.length ? 'Nothing on the bench or in progress. Open the Devices tab to start one.' : 'No devices yet.'}</div>`}
+        ${ro ? '' : `<button class="btn sm" style="margin-top:8px" data-action="add-device">${icon('plus')}Add device</button>`}</div>
       <div class="card"><div class="card-head"><h3>Recent Activity</h3><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/log">Full log →</a></span></div>
         ${ro ? '' : noteComposer(true)}
         ${S.log.slice(-6).reverse().map((l) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
@@ -715,35 +773,108 @@ function noteComposer(compact) {
     <button class="btn sm primary" type="submit">${icon('note')}Add entry</button></div></form>`;
 }
 
+// Devices are worked one at a time: each has its own tasks, priority, due date and an "on my bench" flag.
+function devSortKey(c, d) {
+  const nd = devOpenTasks(d).map((t) => daysUntil(t.due)).concat([daysUntil(d.due)]).filter((x) => x !== null);
+  return [d.bench ? 0 : 1, DONE_DEV.includes(d.status) ? 1 : 0, -(PRIO_W[devPrio(c, d)] ?? 30), nd.length ? Math.min(...nd) : 9999, String(d.item || '').padStart(6, '0')];
+}
+const cmpKeys = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return 0; };
+function devMatches(d, q) {
+  if (!q) return true;
+  return [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, ...(d.tools || []), ...devTasks(d).map((t) => t.text)].join(' ').toLowerCase().includes(q);
+}
 function caseDevices(c, ro) {
   const devs = c.devices || [];
-  const order = S.meta.deviceStatuses.map((s) => s.key).filter((k) => !['unable', 'returned'].includes(k));
-  return `<div class="row" style="margin-bottom:14px"><span class="muted">${devs.length} device${devs.length === 1 ? '' : 's'} · ${devs.filter((d) => DONE_DEV.includes(d.status)).length} complete</span><span class="grow"></span>
-      ${ro ? '' : `<button class="btn primary" data-action="add-device">${icon('plus')}Add device</button>`}</div>
-    ${devs.length ? `<div class="card hud" style="margin-bottom:16px;padding:10px 18px"><div class="card-head" style="margin:6px 0 0"><h3>Evidence Map</h3><span class="hint">click an item to open it · moving links = work in progress</span></div>${evidenceGraph(c, ro)}</div>` : ''}
-    ${devs.length ? `<div class="devices">${devs.map((d) => {
-      const si = order.indexOf(d.status || 'received');
-      const pipe = d.status === 'unable' ? order.map(() => '<i class="on"></i>').join('') : order.map((_, k) => `<i class="${(k <= si || d.status === 'returned') ? 'on' : ''}"></i>`).join('');
-      const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', d.lockState], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
-        .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Hash' || k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
-      return `<div class="device" data-action="edit-device" data-dev="${d.id}">
-        <div class="hd"><div class="ico">${icon(deviceIcon(d.type))}</div>
-          <div style="flex:1;min-width:0"><div class="nm">${esc(d.item ? 'Item ' + d.item : 'Device')} <span class="muted" style="font-weight:400">· ${esc(d.type || '')}</span></div>
-          <div class="muted" style="font-size:13px">${esc(d.makeModel || '')}</div></div>
-          <span class="pill ${devPillCls(d.status)}">${esc(devStatusLabel(d.status))}</span></div>
-        <div class="dev-pipe ${d.status === 'unable' ? 'unable' : ''}">${pipe}</div>
-        ${kv ? `<div class="kv">${kv}</div>` : ''}
-        ${d.notes ? `<div class="muted" style="font-size:12.5px;margin-top:10px;white-space:pre-wrap">${esc(d.notes)}</div>` : ''}
-      </div>`;
-    }).join('')}</div>` : `<div class="card empty" style="padding:50px"><div class="big">📱</div>No devices logged yet.${ro ? '' : `<div style="margin-top:14px"><button class="btn primary" data-action="add-device">${icon('plus')}Add the first device</button></div>`}</div>`}`;
+  const f = S.devFilter || 'all', q = (S.devQ || '').trim().toLowerCase();
+  const isDone = (d) => DONE_DEV.includes(d.status);
+  const groups = {
+    all: () => true,
+    bench: (d) => d.bench,
+    open: (d) => !isDone(d) && devOpenTasks(d).length,
+    idle: (d) => !isDone(d) && !devOpenTasks(d).length,
+    done: isDone,
+  };
+  const n = Object.fromEntries(Object.entries(groups).map(([k, fn]) => [k, devs.filter(fn).length]));
+  const list = devs.filter(groups[f] || groups.all).filter((d) => devMatches(d, q)).sort((a, b) => cmpKeys(devSortKey(c, a), devSortKey(c, b)));
+  const segs = [['all', 'All'], ['bench', '⚡ On bench'], ['open', 'Open work'], ['idle', 'Not started'], ['done', 'Done']];
+  const head = `<div class="dv-head">
+      <div class="seg">${segs.map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-action="dev-filter" data-val="${k}">${l}<span class="c">${n[k]}</span></button>`).join('')}</div>
+      <div class="dv-search">${icon('search')}<input class="input" placeholder="Find item #, model, serial…" value="${esc(S.devQ || '')}" data-devq data-fk="devq"></div>
+      <span class="grow"></span>
+      ${devs.length ? `<button class="btn sm ghost" data-action="toggle-emap">${S.showEmap ? 'Hide' : 'Show'} evidence map</button>` : ''}
+      ${ro ? '' : `<button class="btn primary" data-action="add-device">${icon('plus')}Add device</button>`}</div>`;
+  if (!devs.length) return head + `<div class="card empty" style="padding:50px"><div class="big">📱</div>No devices logged yet.${ro ? '' : `<div style="margin-top:14px"><button class="btn primary" data-action="add-device">${icon('plus')}Add the first device</button></div>`}</div>`;
+  return head
+    + (S.showEmap ? `<div class="card hud" style="margin-bottom:16px;padding:10px 18px"><div class="card-head" style="margin:6px 0 0"><h3>Evidence Map</h3><span class="hint">click an item to open it</span></div>${evidenceGraph(c, ro)}</div>` : '')
+    + `<div class="dv-list">${list.map((d) => devRow(c, d, ro)).join('') || `<div class="empty" style="padding:30px">No devices match.</div>`}</div>`;
+}
+function devRow(c, d, ro) {
+  const open = S.devOpen === d.id;
+  const pr = devPrio(c, d);
+  const all = devTasks(d), ot = sortTasks(devOpenTasks(d)), done = all.length - ot.length;
+  const nt = ot[0], ntd = nt && nt.due ? daysUntil(nt.due) : null, dd = daysUntil(d.due);
+  const isDone = DONE_DEV.includes(d.status);
+  return `<div class="dv ${open ? 'open' : ''} ${d.bench ? 'bench' : ''} ${isDone ? 'finished' : ''}" style="--pc:var(--p-${pr})">
+    <div class="dv-row" data-action="dev-expand" data-dev="${d.id}">
+      <button class="dv-bench ${d.bench ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-bench" data-dev="${d.id}"`} title="${d.bench ? 'On my bench — click to take off' : 'Put on my bench (working on it now)'}">⚡</button>
+      <span class="dv-ico">${icon(deviceIcon(d.type))}</span>
+      <div class="dv-id"><b>${esc(devName(d))}</b><span>${esc(devDesc(d) || d.type || '')}</span></div>
+      <div class="dv-next">${nt ? `<span class="faint">Next</span> ${nt.flag ? '<span class="flag">⚑</span>' : ''}${esc(nt.text)}${ntd !== null ? ` <span class="pill ${dueClass(ntd, 3)}">${ntd < 0 ? `${-ntd}d over` : rel(ntd)}</span>` : ''}`
+        : `<span class="faint">${isDone ? 'Complete' : all.length ? 'All tasks done' : 'No tasks yet'}</span>`}</div>
+      <div class="dv-due">${dd !== null && !isDone ? `<span class="pill ${dueClass(dd, 3)}">Due ${dd < 0 ? `${-dd}d ago` : rel(dd)}</span>` : ''}</div>
+      <div class="dv-prog" title="${done} of ${all.length} tasks done"><i style="width:${all.length ? (done / all.length) * 100 : 0}%"></i><span>${done}/${all.length}</span></div>
+      <span class="pill p-${pr} dv-pr"><span class="dot"></span>${esc(prioLabel(pr))}</span>
+      <span class="pill ${devPillCls(d.status)} dv-st">${esc(devStatusLabel(d.status))}</span>
+      <span class="dv-chev">${open ? '▾' : '▸'}</span>
+    </div>
+    ${open ? devBody(c, d, ro) : ''}
+  </div>`;
+}
+function devBody(c, d, ro) {
+  const dis = ro ? 'disabled' : '';
+  const ot = sortTasks(devOpenTasks(d));
+  const doneT = devTasks(d).filter((t) => t.done).map((t) => ({ ...t, _dev: d.id })).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+  const have = new Set(devTasks(d).map((t) => t.text.toLowerCase()));
+  const presets = (S.settings.deviceTaskPresets || []).filter((p) => !have.has(p.toLowerCase()));
+  const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', d.lockState], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
+    .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Hash' || k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
+  return `<div class="dv-body">
+    <div class="dv-tasks">
+      <div class="section-title">Tasks for ${esc(devName(d))}</div>
+      ${ro ? '' : `<form class="row" style="gap:6px;margin-bottom:8px" data-form="add-task" data-dev="${d.id}">
+        <input class="input" name="text" placeholder="Add a task for this device…" data-fk="dt-${d.id}" required>
+        <input class="input" type="date" name="due" style="width:150px" title="Due date">
+        <label class="btn" title="Flag as important" style="gap:5px"><input type="checkbox" name="flag" style="accent-color:var(--p-critical)">⚑</label>
+        <button class="btn primary" type="submit">${icon('plus')}</button></form>
+      ${presets.length ? `<div class="dv-presets"><span class="faint">Quick add:</span>${presets.map((p) => `<button class="chip-btn" data-action="dev-preset" data-dev="${d.id}" data-val="${esc(p)}">+ ${esc(p)}</button>`).join('')}</div>` : ''}`}
+      ${ot.map((t) => taskRow(t, c, false, ro, false)).join('') || `<div class="faint" style="padding:10px 2px;font-size:13px">No open tasks for this device.</div>`}
+      ${doneT.length ? `<div class="section-title" style="margin-top:12px">Done · ${doneT.length}</div>${doneT.map((t) => taskRow(t, c, false, ro, false)).join('')}` : ''}
+    </div>
+    <div class="dv-side">
+      <div class="field"><label>Priority</label><div class="seg prio">${S.meta.priorities.map((p) => `<button class="p-${p.key} ${devPrio(c, d) === p.key ? 'on' : ''}" ${ro ? 'disabled' : `data-action="dev-prio" data-dev="${d.id}" data-val="${p.key}"`}>${esc(p.label)}</button>`).join('')}</div>
+        ${!d.priority ? '<span class="faint" style="font-size:11.5px">Following the case priority</span>' : ''}</div>
+      <div class="grid2" style="gap:10px">
+        <div class="field"><label>Device due date</label><input class="input" type="date" value="${esc(d.due || '')}" data-devfield="due" data-dev="${d.id}" data-fk="dd-${d.id}" ${dis}></div>
+        <div class="field"><label>Status</label><select class="input" data-devfield="status" data-dev="${d.id}" ${dis}>${S.meta.deviceStatuses.map((o) => `<option value="${o.key}" ${(d.status || 'received') === o.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>
+      </div>
+      ${kv ? `<div class="kv" style="margin-top:4px">${kv}</div>` : ''}
+      ${d.notes ? `<div class="muted" style="font-size:12.5px;margin-top:8px;white-space:pre-wrap">${esc(d.notes)}</div>` : ''}
+      <div class="row" style="margin-top:12px;gap:8px">
+        <button class="btn sm" data-action="edit-device" data-dev="${d.id}">${icon('edit')}${ro ? 'View details' : 'Edit details'}</button>
+        ${ro ? '' : `<button class="btn sm ${d.bench ? 'primary' : ''}" data-action="dev-bench" data-dev="${d.id}">⚡ ${d.bench ? 'On my bench' : 'Put on bench'}</button>`}
+      </div>
+    </div>
+  </div>`;
 }
 
 function caseTasks(c, ro) {
-  const open = sortTasks(openTasks(c));
+  const open = sortTasks(caseOpenTasks(c));
   const done = (c.tasks || []).filter((t) => t.done).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+  const devOpen = (c.devices || []).reduce((n, d) => n + devOpenTasks(d).length, 0);
   return `<div class="card" style="max-width:900px">
+    <div class="muted" style="font-size:12.5px;margin-bottom:12px">Case-level work — legal, report, review, delivery. Device work lives on each device${devOpen ? ` (<a href="#/${ro ? 'archived' : 'case'}/${c.id}/devices">${devOpen} open device task${devOpen > 1 ? 's' : ''} →</a>)` : ''}.</div>
     ${ro ? '' : `<div class="row" style="gap:8px;align-items:flex-start"><div class="grow">${addTaskForm(false)}</div>
-      <button class="btn" data-action="add-template" title="Adds your standard checklist from Settings">${icon('list')}Add standard checklist</button></div>`}
+      <button class="btn" data-action="add-template" title="Adds your case checklist from Settings">${icon('list')}Add case checklist</button></div>`}
     <div class="section-title" style="margin-top:6px">Open · ${open.length}</div>
     ${open.map((t) => taskRow(t, c, false, ro)).join('') || '<div class="empty" style="padding:14px">All tasks done.</div>'}
     ${done.length ? `<div class="section-title" style="margin-top:18px;cursor:pointer" data-action="toggle-done">${S.showDone ? '▾' : '▸'} Completed · ${done.length}</div>
@@ -786,11 +917,22 @@ async function saveCase(id, patch) {
   } catch (e) { toast(e.message, true); render(); }
 }
 function getCase(id) { return (S.current && S.current.id === id) ? S.current : S.cases.find((c) => c.id === id); }
-async function mutateTasks(caseId, fn) {
+async function mutateTasks(caseId, fn, devId) {
   const c = getCase(caseId); if (!c) return;
+  if (devId) {
+    const devices = clone(c.devices || []), d = devices.find((x) => x.id === devId); if (!d) return;
+    d.tasks = d.tasks || []; fn(d.tasks);
+    return saveCase(caseId, { devices });
+  }
   const tasks = clone(c.tasks || []);
   fn(tasks);
   await saveCase(caseId, { tasks });
+}
+const taskList = (c, devId) => (devId ? devTasks(findDev(c, devId) || {}) : c.tasks || []);
+async function saveDevice(c, devId, patch) {
+  const devices = clone(c.devices || []), d = devices.find((x) => x.id === devId); if (!d) return;
+  Object.assign(d, patch);
+  return saveCase(c.id, { devices });
 }
 function templateTasks() {
   return (S.settings.taskTemplate || []).filter(Boolean).map((text) => ({ id: uid(), text, done: false, created: new Date().toISOString() }));
@@ -842,7 +984,7 @@ function newCaseModal() {
       <div class="field"><label>Due date</label><input class="input" type="date" name="dueDate"></div>
       <div class="field"><label>Legal authority</label><select class="input" name="legalAuthority"><option value="">—</option>${S.meta.legalTypes.map((t) => `<option>${esc(t)}</option>`).join('')}</select></div>
       <div class="field"><label>Legal deadline <span class="faint" style="text-transform:none;letter-spacing:0">(e.g. warrant execution)</span></label><input class="input" type="date" name="authorityExpires"></div>
-      <label class="span2 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="template" checked style="accent-color:var(--accent)"> Add my standard task checklist (${(S.settings.taskTemplate || []).length} tasks — edit in Settings)</label>
+      <label class="span2 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="template" checked style="accent-color:var(--accent)"> Add my case checklist (${(S.settings.taskTemplate || []).length} case-level tasks — edit in Settings)</label>
     </div>`,
     foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${icon('plus')}Create case</button>`,
     onSubmit: async (fd) => {
@@ -861,7 +1003,7 @@ function newCaseModal() {
 
 function deviceModal(devId) {
   const c = S.current; const ro = isArchived(c);
-  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), status: 'received', tools: [], lockState: 'Unknown' };
+  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), status: 'received', tools: [], tasks: [], lockState: 'Unknown' };
   if (!d) return;
   const v = (k) => esc(d[k] || '');
   const dis = ro ? 'disabled' : '';
@@ -878,6 +1020,8 @@ function deviceModal(devId) {
       <div class="field"><label>Owner / source</label><input class="input" name="owner" value="${v('owner')}" ${dis} placeholder="Suspect, victim, location…"></div>
       <div class="field"><label>Capacity</label><input class="input" name="storage" value="${v('storage')}" ${dis} placeholder="256 GB"></div>
       <div class="field"><label>Status</label>${sel('status', S.meta.deviceStatuses, d.status)}</div>
+      <div class="field"><label>Priority</label>${sel('priority', [{ key: '', label: `Same as case (${prioLabel(c.priority)})` }].concat(S.meta.priorities), d.priority || '')}</div>
+      <div class="field"><label>Device due date</label><input class="input" type="date" name="due" value="${v('due')}" ${dis}></div>
       <div class="field"><label>Lock state</label>${sel('lockState', S.meta.lockStates, d.lockState)}</div>
       <div class="field"><label>Acquisition type</label>${sel('acquisition', [''].concat(S.meta.acqTypes), d.acquisition)}</div>
       <div class="field span3"><label>Tools used on this device</label>${chipsInput('tools', d.tools, 'dl-tools', ro, 'Add tool + Enter')}</div>
@@ -892,7 +1036,7 @@ function deviceModal(devId) {
       const nd = { ...d, ...Object.fromEntries(fd.entries()), tools: S.modal.state.tools };
       const devices = clone(c.devices || []);
       const i = devices.findIndex((x) => x.id === nd.id);
-      if (i >= 0) devices[i] = nd; else devices.push(nd);
+      if (i >= 0) devices[i] = nd; else { devices.push(nd); S.devOpen = nd.id; }
       closeModal();
       await saveCase(c.id, { devices });
       toast(devId ? 'Device updated' : 'Device added');
@@ -900,8 +1044,8 @@ function deviceModal(devId) {
   });
 }
 
-function editTaskModal(caseId, taskId) {
-  const c = getCase(caseId); const t = (c.tasks || []).find((x) => x.id === taskId); if (!t) return;
+function editTaskModal(caseId, taskId, devId) {
+  const c = getCase(caseId); const t = taskList(c, devId).find((x) => x.id === taskId); if (!t) return;
   openModal({
     title: 'Edit task', size: 'sm',
     body: `<div style="display:flex;flex-direction:column;gap:12px">
@@ -910,7 +1054,7 @@ function editTaskModal(caseId, taskId) {
       <label class="row" style="gap:8px;cursor:pointer"><input type="checkbox" name="flag" ${t.flag ? 'checked' : ''} style="accent-color:var(--p-critical)"> ⚑ Flag as important</label></div>`,
     onSubmit: async (fd) => {
       closeModal();
-      await mutateTasks(caseId, (ts) => { const x = ts.find((y) => y.id === taskId); x.text = fd.get('text').trim() || x.text; x.due = fd.get('due') || ''; x.flag = !!fd.get('flag'); });
+      await mutateTasks(caseId, (ts) => { const x = ts.find((y) => y.id === taskId); x.text = fd.get('text').trim() || x.text; x.due = fd.get('due') || ''; x.flag = !!fd.get('flag'); }, devId);
     },
   });
 }
@@ -988,21 +1132,22 @@ async function handleAction(el, e) {
     // task actions (work from dashboard or case)
     case 'toggle-task': {
       const done = el.checked;
-      return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.done = done; t.completedAt = done ? new Date().toISOString() : null; });
+      return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.done = done; t.completedAt = done ? new Date().toISOString() : null; }, el.dataset.dev);
     }
     case 'complete-task': {
-      const t = (getCase(el.dataset.case).tasks || []).find((x) => x.id === el.dataset.task);
-      await mutateTasks(el.dataset.case, (ts) => { const x = ts.find((y) => y.id === el.dataset.task); x.done = true; x.completedAt = new Date().toISOString(); });
+      const t = taskList(getCase(el.dataset.case), el.dataset.dev).find((x) => x.id === el.dataset.task);
+      await mutateTasks(el.dataset.case, (ts) => { const x = ts.find((y) => y.id === el.dataset.task); x.done = true; x.completedAt = new Date().toISOString(); }, el.dataset.dev);
       return toast(`✓ ${t ? t.text : 'Task'} — done`);
     }
-    case 'flag-task': return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.flag = !t.flag; });
-    case 'edit-task': return editTaskModal(el.dataset.case, el.dataset.task);
+    case 'flag-task': return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.flag = !t.flag; }, el.dataset.dev);
+    case 'edit-task': return editTaskModal(el.dataset.case, el.dataset.task, el.dataset.dev);
     case 'delete-task': {
-      const t = (getCase(el.dataset.case).tasks || []).find((x) => x.id === el.dataset.task);
+      const t = taskList(getCase(el.dataset.case), el.dataset.dev).find((x) => x.id === el.dataset.task);
       if (await confirmModal('Delete task?', `“${esc(t.text)}” will be removed. The removal is recorded in the case log.`, 'Delete', true))
-        return mutateTasks(el.dataset.case, (ts) => ts.splice(ts.findIndex((x) => x.id === el.dataset.task), 1));
+        return mutateTasks(el.dataset.case, (ts) => ts.splice(ts.findIndex((x) => x.id === el.dataset.task), 1), el.dataset.dev);
       return;
     }
+    case 'open-device': S.devOpen = el.dataset.dev; S.devFilter = 'all'; location.hash = `#/case/${el.dataset.id}/devices`; return;
 
     // chips
     case 'chip-remove': {
@@ -1021,6 +1166,12 @@ async function handleAction(el, e) {
     case 'open-folder': return api('POST', `cases/${c.id}/open-folder`).catch((x) => toast(x.message, true));
     case 'summary': return api('POST', `cases/${c.id}/open-summary`).then(() => toast('Summary opened in your browser — print or save as PDF from there')).catch((x) => toast(x.message, true));
     case 'add-device': return deviceModal(null);
+    case 'dev-expand': if (e.target.closest('[data-action]') !== el) return; S.devOpen = S.devOpen === el.dataset.dev ? null : el.dataset.dev; return render();
+    case 'dev-filter': S.devFilter = el.dataset.val; return render();
+    case 'toggle-emap': S.showEmap = !S.showEmap; return render();
+    case 'dev-bench': { const d = findDev(c, el.dataset.dev); await saveDevice(c, d.id, { bench: !d.bench }); return toast(d.bench ? `${devName(d)} off the bench` : `⚡ ${devName(d)} is on your bench`); }
+    case 'dev-prio': { const d = findDev(c, el.dataset.dev); return saveDevice(c, d.id, { priority: el.dataset.val === c.priority && !d.priority ? '' : el.dataset.val }); }
+    case 'dev-preset': return mutateTasks(c.id, (ts) => ts.push({ id: uid(), text: el.dataset.val, done: false, due: '', flag: false, created: new Date().toISOString() }), el.dataset.dev);
     case 'edit-device': return deviceModal(el.dataset.dev);
     case 'delete-device': {
       const d = c.devices.find((x) => x.id === el.dataset.dev);
@@ -1080,10 +1231,19 @@ function commitField(el) {
   if (el.type === 'date' && v && (Number(v.slice(0, 4)) < 1990 || Number(v.slice(0, 4)) > 2100)) return; // half-typed year
   if ((S.current[el.dataset.field] || '') !== v) saveCase(S.current.id, { [el.dataset.field]: v });
 }
-document.addEventListener('focusout', (e) => { if (e.target.type === 'date') commitField(e.target); });
+function commitDevField(el) {
+  const c = S.current; if (!c || isArchived(c)) return;
+  const d = findDev(c, el.dataset.dev); if (!d) return;
+  const v = el.value;
+  if (el.type === 'date' && v && (Number(v.slice(0, 4)) < 1990 || Number(v.slice(0, 4)) > 2100)) return;
+  if ((d[el.dataset.devfield] || '') !== v) saveDevice(c, d.id, { [el.dataset.devfield]: v });
+}
+document.addEventListener('focusout', (e) => { if (e.target.type === 'date') { if (e.target.dataset.devfield) commitDevField(e.target); else commitField(e.target); } });
+document.addEventListener('input', (e) => { if (e.target.dataset && e.target.dataset.devq !== undefined) { S.devQ = e.target.value; render(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.field && !(el.type === 'date' && document.activeElement === el)) commitField(el);
+  if (el.dataset.devfield && !(el.type === 'date' && document.activeElement === el)) commitDevField(el);
   if (el.dataset.change === 'list-stage') { S.list.stage = el.value; render(); }
 });
 document.addEventListener('keydown', (e) => {
@@ -1147,7 +1307,8 @@ document.addEventListener('submit', async (e) => {
       const text = (fd.get('text') || '').trim(); if (!text) return;
       const t = { id: uid(), text, done: false, due: fd.get('due') || '', flag: !!fd.get('flag'), created: new Date().toISOString() };
       form.reset();
-      await saveCase(S.current.id, { tasks: [...(S.current.tasks || []), t] });
+      if (form.dataset.dev) await mutateTasks(S.current.id, (ts) => ts.push(t), form.dataset.dev);
+      else await saveCase(S.current.id, { tasks: [...(S.current.tasks || []), t] });
       const inp = $(`[data-fk="${form.querySelector('[name=text]').dataset.fk}"]`); if (inp) inp.focus();
     }
     if (kind === 'add-note' && S.current) {
