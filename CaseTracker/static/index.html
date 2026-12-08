@@ -6,8 +6,7 @@
   <title>DF Case Tracker</title>
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="styles.css">
-  <script>if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');
-    if (localStorage.getItem('motion') === 'off') document.documentElement.classList.add('no-motion');</script>
+  <script>if (localStorage.getItem('motion') === 'off') document.documentElement.classList.add('no-motion');</script>
 </head>
 <body>
   <canvas id="bgfx" aria-hidden="true"></canvas>
@@ -24,10 +23,6 @@
       <nav id="nav"></nav>
       <div class="spacer"></div>
       <div class="sidebar-foot">
-        <button class="nav-item" data-action="toggle-theme">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-          <span id="themeLabel">Light mode</span>
-        </button>
         <button class="nav-item" data-action="open-data-folder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           Open data folder

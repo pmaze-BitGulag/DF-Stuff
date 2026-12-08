@@ -60,7 +60,7 @@ Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, 
   - **On Hold** toggle with a reason (waiting on a warrant, passcode, the DA…).
 - **Close & archive.** The whole case folder moves to `data/archive/`, and a printable `case_summary.html` is written inside it. Archived cases are read-only and searchable, and you can reopen them.
 - **Global search** (press `/`) covers active and archived cases: case numbers, agents, serials/IMEIs, hashes, tools, tags and to-dos.
-- Dark and light themes. Keyboard shortcuts: `N` new case, `/` search, `Esc` close a dialog, `Ctrl+Enter` save a log entry.
+- Dark theme. Keyboard shortcuts: `N` new case, `/` search, `Esc` close a dialog, `Ctrl+Enter` save a log entry.
 
 ## Where your data lives
 

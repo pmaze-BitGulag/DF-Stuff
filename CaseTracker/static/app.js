@@ -1173,12 +1173,6 @@ async function handleAction(el, e) {
     case 'open-archived': location.hash = `#/archived/${el.dataset.id}/overview`; return;
     case 'close-modal': if (S.modal && S.modal.onCancel) S.modal.onCancel(); return closeModal();
     case 'modal-bg': if (e.target === el) { if (S.modal && S.modal.onCancel) S.modal.onCancel(); closeModal(); } return;
-    case 'toggle-theme': {
-      const light = document.documentElement.classList.toggle('light');
-      localStorage.setItem('theme', light ? 'light' : 'dark');
-      $('#themeLabel').textContent = light ? 'Dark mode' : 'Light mode';
-      return;
-    }
     case 'open-data-folder': return api('POST', 'open-data-folder').catch((x) => toast(x.message, true));
     case 'change-data-folder': {
       if (!window.pywebview || !window.pywebview.api) return toast('Only available in the desktop app', true);
@@ -1445,8 +1439,8 @@ $('#globalSearch').addEventListener('blur', () => setTimeout(() => { $('#searchR
   }
   $('#versionLabel').textContent = `v${S.meta.version} · local only`;
   $('#brandSub').textContent = S.settings.unit || 'Digital Forensics';
-  $('#themeLabel').textContent = document.documentElement.classList.contains('light') ? 'Dark mode' : 'Light mode';
   $('#todayLabel').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  localStorage.removeItem('theme'); // dark only
   Plexus.start();
   window.addEventListener('hashchange', onRoute);
   // refresh when returning to the tab (e.g. after editing files elsewhere) and at midnight-ish for countdowns
