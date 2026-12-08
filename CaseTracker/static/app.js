@@ -535,7 +535,7 @@ function viewSettings() {
       <div class="card">${ta('taskTemplate', 'Standard task checklist', 'Added to new cases (optional) or via “Add standard checklist”.')}</div>
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
-    <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts</div>
+    <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
       <div class="row wrap" style="gap:10px"><span class="muted">Data folder:</span><span class="mono" style="color:var(--text)">${esc(S.meta.dataDir)}</span>
         <button class="btn sm" data-action="open-data-folder">${icon('folder')}Open</button>
         ${S.meta.desktop ? `<button class="btn sm" data-action="change-data-folder">Change…</button>` : ''}</div>
