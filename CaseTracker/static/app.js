@@ -242,6 +242,7 @@ const ICONS = {
   reopen: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>',
   note: '<path d="M4 4h16v12H8l-4 4z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   alert: '<path d="M12 3 2 20h20zM12 10v4M12 17h.01"/>',
   next: '<path d="M5 12h14M13 6l6 6-6 6"/>',
 };
@@ -313,11 +314,90 @@ async function onRoute() {
       } catch (e) { toast(e.message, true); location.hash = '#/dashboard'; return; }
     }
   } else { S.current = null; S.log = []; }
+  if (S.route.name === 'settings') await loadBackups();
   render();
   $('#main').scrollTop = 0;
 }
 async function refreshLists() {
-  [S.cases, S.archive] = await Promise.all([api('GET', 'cases'), api('GET', 'archive')]);
+  let meta;
+  [S.cases, S.archive, meta] = await Promise.all([api('GET', 'cases'), api('GET', 'archive'), api('GET', 'meta').catch(() => null)]);
+  if (meta) S.meta.backup = meta.backup;
+}
+
+// ---------------------------------------------------------------------------- backups
+const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
+const fmtSize = (n) => (n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB');
+function agoText(iso) {
+  const m = (Date.now() - new Date(iso)) / 60000;
+  if (m < 2) return 'just now';
+  if (m < 60) return `${Math.round(m)} min ago`;
+  if (new Date(iso).toDateString() === new Date().toDateString()) return 'today ' + new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const d = Math.round(m / 1440);
+  return d <= 1 ? 'yesterday' : `${d} days ago`;
+}
+// ok · warn (old / never) · bad (last attempt failed) · none (nothing to back up yet)
+function backupHealth() {
+  const b = S.meta && S.meta.backup; if (!b) return null;
+  if (b.lastError && (!b.lastOk || b.lastErrorAt > b.lastOk)) return { level: 'bad', text: 'Backup failing', detail: b.lastError };
+  if (!b.lastOk) return b.hasData ? { level: 'warn', text: 'Never backed up', detail: b.auto ? 'The first automatic backup runs shortly.' : 'Automatic backups are off.' } : { level: 'none', text: 'No backups yet' };
+  if (b.ageDays > 2 && b.hasData) return { level: 'warn', text: `Last backup ${agoText(b.lastOk)}`, detail: b.auto ? '' : 'Automatic backups are off.' };
+  return { level: 'ok', text: `Backed up ${agoText(b.lastOk)}` };
+}
+async function loadBackups() { try { S.bk = await api('GET', 'backups'); S.meta.backup = S.bk.status; } catch (e) { toast(e.message, true); } }
+function restoreModal(src, info) {
+  const counts = info.counts || {};
+  openModal({
+    title: 'Restore this backup?', size: 'sm',
+    body: `<div class="ms-head">${icon('archive')}<div><b>${esc(fmtWhen(info.created))}</b><div class="muted" style="font-size:12px">${esc(src.name || src.path)} · v${esc(info.version || '?')} · ${counts.active ?? '?'} active, ${counts.archive ?? '?'} archived</div></div></div>
+      <ul class="rs-list">
+        <li><b>Everything goes back to how it was at that moment.</b> Cases, devices and log entries added after it won't be in the app.</li>
+        <li>First, your current data is <b>backed up</b> and <b>moved aside</b> into a <span class="mono">_replaced-by-restore-…</span> folder inside the data folder. Nothing is deleted.</li>
+        <li>Every restored case gets a log entry recording the restore.</li>
+      </ul>
+      <label class="row" style="gap:8px;cursor:pointer;margin-top:12px"><input type="checkbox" required style="accent-color:var(--bad)"> I understand. Restore it.</label>`,
+    foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn danger">Restore</button>`,
+    onSubmit: async () => {
+      const btn = $('#modalRoot button[type=submit]'); btn.disabled = true; btn.textContent = 'Restoring…';
+      let r;
+      try { r = await api('POST', 'backups/restore', src); } catch (e) { btn.disabled = false; btn.textContent = 'Restore'; throw e; }
+      closeModal();
+      [S.meta, S.settings] = await Promise.all([api('GET', 'meta'), api('GET', 'settings')]);
+      S.current = null; S.log = [];
+      await refreshLists(); await loadBackups();
+      toast(`Restored the backup from ${fmtWhen(r.created)}. Safety copy: ${r.safety}`);
+      render();
+    },
+  });
+}
+function backupCard() {
+  const bk = S.bk, b = (bk && bk.status) || (S.meta.backup || {}), h = backupHealth() || { level: 'none', text: '' };
+  const list = (bk && bk.backups) || [];
+  const kind = (e) => (e.preRestore ? '<span class="pill" style="color:var(--p-high)">Before restore</span>' : e.reason === 'auto' ? '<span class="pill">Daily</span>' : '<span class="pill">Manual</span>');
+  const desk = S.meta.desktop;
+  return `<div class="card" id="backups" style="margin-top:18px">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div><div class="section-title" style="margin:0">Backups</div>
+        <div class="bk-status ${h.level}"><span class="bk-dot"></span>${esc(h.text)}${b.lastOk ? ` <span class="faint">· ${esc(fmtWhen(b.lastOk))}</span>` : ''}</div>
+        ${h.detail ? `<div class="faint" style="font-size:12px;margin-top:2px">${esc(h.detail)}</div>` : ''}</div>
+      <div class="row" style="gap:8px"><button class="btn primary" data-action="backup-now">${icon('check')}Back up now</button>
+        ${desk ? `<button class="btn" data-action="backup-restore-file">Restore from file…</button>` : ''}</div></div>
+    <div class="muted" style="font-size:13px;margin:10px 0 12px">Each backup is one zip of every case, the archive, the trash and your settings, with a SHA-256 checksum for every file. It's checked after it's written, and checked again before any restore.</div>
+    <div class="row wrap" style="gap:10px"><span class="muted">Saved to:</span><span class="mono" style="color:var(--text)">${esc(b.dir || '')}</span>
+      <button class="btn sm" data-action="backup-folder-open">${icon('folder')}Open</button>
+      ${desk ? `<button class="btn sm" data-action="backup-folder-change">Change…</button>` : ''}
+      ${b.default === false ? `<button class="btn sm ghost" data-action="backup-folder-default">Use default</button>` : ''}</div>
+    ${b.sameDrive ? `<div class="bk-warn">⚠ Backups are on the same drive as your case data, so one disk failure takes out both. ${desk ? 'Use <b>Change…</b> to pick another drive or a network share.' : 'Set a backup folder on another drive.'}</div>` : ''}
+    <div class="row wrap" style="gap:18px;margin-top:12px">
+      <div class="row" style="gap:10px"><span class="muted">Daily automatic backup</span><div class="seg"><button class="${b.auto ? 'on' : ''}" data-action="backup-auto" data-val="on">On</button><button class="${b.auto ? '' : 'on'}" data-action="backup-auto" data-val="off">Off</button></div></div>
+      <div class="row" style="gap:10px"><span class="muted">Keep the last</span><div class="seg">${[7, 14, 30, 60, 90].map((n) => `<button class="${+b.keep === n ? 'on' : ''}" data-action="backup-keep" data-val="${n}">${n}</button>`).join('')}</div><span class="faint" style="font-size:12px">Older ones are removed. "Before restore" copies are always kept.</span></div>
+    </div>
+    <table class="table" style="margin-top:14px"><thead><tr><th>Made</th><th>Type</th><th>Cases</th><th>Size</th><th>Version</th><th></th></tr></thead><tbody>
+    ${list.map((e) => `<tr><td>${e.unreadable ? `<span style="color:var(--bad)">Unreadable</span> <span class="faint mono">${esc(e.name)}</span>` : esc(fmtWhen(e.created))}</td><td>${kind(e)}</td>
+      <td class="muted">${e.counts ? `${e.counts.active} active · ${e.counts.archive} archived` : '—'}</td><td class="muted">${fmtSize(e.size)}</td><td class="muted">${esc(e.version || '')}</td>
+      <td style="text-align:right;white-space:nowrap"><button class="btn sm ghost" data-action="backup-verify" data-name="${esc(e.name)}">Verify</button>
+        ${e.unreadable ? '' : `<button class="btn sm" data-action="backup-restore" data-name="${esc(e.name)}">Restore…</button>`}</td></tr>`).join('')
+      || `<tr><td colspan="6" class="empty">${bk ? 'No backups yet. Press <b>Back up now</b> to make the first one.' : 'Loading…'}</td></tr>`}
+    </tbody></table></div>`;
 }
 
 // ============================================================================ render
@@ -359,6 +439,8 @@ function renderNav() {
   ];
   $('#nav').innerHTML = items.map(([k, ic, label, n]) =>
     `<a class="nav-item ${act === k ? 'active' : ''}" href="#/${k}">${icon(ic)}${label}${n !== undefined ? `<span class="count">${n}</span>` : ''}</a>`).join('');
+  const h = backupHealth(), chip = $('#backupChip');
+  if (chip) { chip.hidden = !h || h.level === 'none'; if (h) { chip.className = 'bk-chip ' + h.level; chip.innerHTML = `<span class="bk-dot"></span>${esc(h.text)}`; chip.title = h.detail || 'Backups: open Settings'; } }
 }
 
 // ---------------------------------------------------------------------------- dashboard
@@ -372,6 +454,11 @@ function heat(d) {
 }
 const dueText = (d) => d === null ? 'no date' : d < 0 ? `${-d}d overdue` : d === 0 ? 'due today' : d === 1 ? 'tomorrow' : `in ${d}d`;
 
+function backupBanner() {
+  const h = backupHealth(); if (!h || (h.level !== 'bad' && h.level !== 'warn')) return '';
+  return `<div class="bk-banner ${h.level}"><span class="bk-dot"></span><div><b>${esc(h.text)}.</b> ${esc(h.detail || 'Your case data hasn\'t been backed up recently.')}</div>
+    <div class="row" style="gap:8px;margin-left:auto"><button class="btn sm primary" data-action="backup-now">Back up now</button><a class="btn sm" href="#/settings">Backup settings</a></div></div>`;
+}
 function viewDashboard() {
   const cases = S.cases.map((c) => ({ c, u: urgency(c) })).sort((a, b) => b.u.score - a.u.score);
   const queue = deviceQueue();
@@ -398,7 +485,7 @@ function viewDashboard() {
     <div><div class="hud-label">Situation report · ${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
       <h1>${greet}${name}</h1><div class="sub">${overdueCases + overdueTasks ? `<span style="color:var(--bad)">${overdueCases + overdueTasks} thing${overdueCases + overdueTasks > 1 ? 's' : ''} overdue.</span> ` : 'Nothing overdue. '}${radarMode() === 'sphere' ? 'Highest on the globe = do it first.' : 'Closest to the centre of the radar = do it first.'}</div></div>
     <div class="actions"><a class="btn" href="#/board">${icon('board')}Board</a><button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div>
-  </div>
+  </div>${backupBanner()}
   <div class="stats">
     ${stat(S.cases.length, 'Active cases', '', 'folder')}
     ${stat(hot, 'Critical / high', hot ? 'warn' : '', 'flag')}
@@ -671,11 +758,12 @@ function viewSettings() {
       <div class="card">${ta('encryptionTypes', 'Encryption types', 'Suggested when a device is marked encrypted (BitLocker, VeraCrypt…). You can always type something else.')}</div>
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
+    ${backupCard()}
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
       <div class="row wrap" style="gap:10px"><span class="muted">Data folder:</span><span class="mono" style="color:var(--text)">${esc(S.meta.dataDir)}</span>
         <button class="btn sm" data-action="open-data-folder">${icon('folder')}Open</button>
         ${S.meta.desktop ? `<button class="btn sm" data-action="change-data-folder">Change…</button>` : ''}</div>
-      <div class="muted" style="margin-top:8px">Back this folder up. ${S.meta.desktop ? 'You can move it to an encrypted drive or a backed-up network share with <b>Change…</b>.' : 'To keep it somewhere else, set the <span class="mono">CASETRACKER_DATA</span> environment variable.'}
+      <div class="muted" style="margin-top:8px">Backups of this folder are made automatically (see <b>Backups</b> above). ${S.meta.desktop ? 'You can move it to an encrypted drive or a backed-up network share with <b>Change…</b>.' : 'To keep it somewhere else, set the <span class="mono">CASETRACKER_DATA</span> environment variable.'}
         Avoid cloud-synced folders (OneDrive, Dropbox) for case data unless your agency approves it.</div>
       <div class="row" style="margin-top:12px;gap:10px"><span class="muted">Lead with</span>
         <div class="seg"><button class="${S.settings.leadNumber !== 'agency' ? 'on' : ''}" data-action="lead-number" data-val="local">Local case #</button><button class="${S.settings.leadNumber === 'agency' ? 'on' : ''}" data-action="lead-number" data-val="agency">Agency case #</button></div>
@@ -785,9 +873,11 @@ function caseDetails(c, ro) {
       </div>
     </div>
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
-      <div class="card"><div class="card-head"><h3>Working Notes</h3><span class="hint">Scratchpad (not logged)</span></div>
-        <textarea class="input" rows="10" data-field="notes" data-fk="f-notes" placeholder="What the prosecutor / agent needs, keywords, passcodes tried, timeline notes…" ${dis}>${esc(c.notes)}</textarea></div>
-      <div class="card"><div class="card-head"><h3>Recent Activity</h3><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/log">Full log →</a></span></div>
+      <div class="card notes-card"><div class="card-head"><h3>Working Notes</h3><span class="tag-scratch">${icon('note')}Scratchpad · not in the case log</span></div>
+        <textarea class="input" rows="10" data-field="notes" data-fk="f-notes" placeholder="What the prosecutor / agent needs, keywords, passcodes tried, timeline notes…" ${dis}>${esc(c.notes)}</textarea>
+        <div class="notes-foot"><span>Editable and erasable at any time. Not timestamped, and not part of the record. Anything that belongs in the record goes in the log.</span>
+          ${ro ? '' : `<button class="btn sm" data-action="notes-to-log" title="Copies the selected text (or all of it) into a permanent log entry">${icon('note')}Add to log…</button>`}</div></div>
+      <div class="card"><div class="card-head"><h3>Case Log</h3><span class="tag-perm">${icon('lock')}Permanent</span><span class="right"><a class="btn sm ghost" href="#/${ro ? 'archived' : 'case'}/${c.id}/log">Full log →</a></span></div>
         ${ro ? '' : noteComposer(true)}
         ${S.log.slice(-6).reverse().map((l) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
           <div class="${l.type === 'note' ? '' : 'muted'}" style="white-space:pre-wrap;overflow-wrap:anywhere">${l.type === 'note' ? '📝 ' : ''}${esc(l.text)}</div>
@@ -798,8 +888,8 @@ function caseDetails(c, ro) {
 
 function noteComposer(compact) {
   return `<form data-form="add-note" style="margin-bottom:12px">
-    <textarea class="input" name="text" rows="${compact ? 2 : 3}" placeholder="Add a log entry… (Ctrl+Enter to save)" data-fk="note${compact ? '-c' : ''}" style="min-height:${compact ? 56 : 80}px"></textarea>
-    <div class="row" style="margin-top:6px"><span class="faint" style="font-size:12px">${compact ? '' : 'Log entries are permanent and timestamped — add a correction entry rather than editing.'}</span><span class="grow"></span>
+    <textarea class="input" name="text" rows="${compact ? 2 : 3}" placeholder="Add a permanent log entry… (Ctrl+Enter to save)" data-fk="note${compact ? '-c' : ''}" style="min-height:${compact ? 56 : 80}px"></textarea>
+    <div class="row" style="margin-top:6px"><span class="faint" style="font-size:12px">${compact ? 'Timestamped and permanent.' : 'Log entries are timestamped and permanent. They can\'t be edited or deleted, so to fix a mistake, add a correction entry.'}</span><span class="grow"></span>
     <button class="btn sm primary" type="submit">${icon('note')}Add entry</button></div></form>`;
 }
 
@@ -904,6 +994,7 @@ function caseLog(c, ro) {
   const f = S.logFilter;
   const items = S.log.filter((l) => f === 'all' || (f === 'note' ? l.type === 'note' : l.type !== 'note')).slice().reverse();
   let out = `<div class="card" style="max-width:1000px">
+    <div class="card-head" style="margin-bottom:10px"><h3>Case Log</h3><span class="tag-perm">${icon('lock')}Permanent record</span></div>
     ${ro ? '' : noteComposer(false)}
     <div class="row" style="margin:6px 0 4px"><div class="seg">
       ${[['all', 'Everything'], ['note', 'My entries'], ['system', 'Changes']].map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-action="log-filter" data-val="${k}">${l}</button>`).join('')}
@@ -932,7 +1023,11 @@ async function saveCase(id, patch) {
     if (S.current && S.current.id === id) { S.current = r.case; S.log.push(...r.newLog); }
     render();
     return r.case;
-  } catch (e) { toast(e.message, true); render(); }
+  } catch (e) {
+    // never let a failed save look like it worked: say so plainly and return null so callers skip their success message
+    toast(`Not saved — ${e.message}`, true); render();
+    return null;
+  }
 }
 function getCase(id) { return (S.current && S.current.id === id) ? S.current : S.cases.find((c) => c.id === id); }
 async function mutateTasks(caseId, fn, devId) {
@@ -944,7 +1039,7 @@ async function mutateTasks(caseId, fn, devId) {
   }
   const tasks = clone(c.tasks || []);
   fn(tasks);
-  await saveCase(caseId, { tasks });
+  return saveCase(caseId, { tasks });
 }
 const taskList = (c, devId) => (devId ? devTasks(findDev(c, devId) || {}) : c.tasks || []);
 async function saveDevice(c, devId, patch) {
@@ -1061,8 +1156,8 @@ function deviceModal(devId, carry) {
       const devices = clone(c.devices || []);
       const i = devices.findIndex((x) => x.id === nd.id);
       if (i >= 0) devices[i] = nd; else { devices.push(nd); if (!again) S.devOpen = nd.id; }
+      if (!await saveCase(c.id, { devices })) return; // keep the dialog open so nothing typed is lost
       closeModal();
-      await saveCase(c.id, { devices });
       toast(devId ? 'Device updated' : `${devName(nd)} added`);
       // keep the type / owner / priority for the next one: handy when logging a stack of items
       if (again) deviceModal(null, { type: nd.type, owner: nd.owner, priority: nd.priority, notRequested: nd.notRequested });
@@ -1106,8 +1201,8 @@ function milestoneModal(caseId, devId) {
       if (f.hash) patch.hash = f.hash;
       if (to === 'released') patch.bench = false;
       if (st === 'intake' && !d.bench && !activeDevs(c).some((x) => x.bench)) patch.bench = true; // starting work = it's on your bench
+      if (!await saveDevice(c, d.id, patch)) return;
       closeModal();
-      await saveDevice(c, d.id, patch);
       toast(`✓ ${devName(d)} — ${cfg.verb.toLowerCase()}${to === 'released' ? '' : ` · now in ${stageLabel(to)}`}`);
     },
   });
@@ -1128,8 +1223,8 @@ function moveModal(caseId, devId, target) {
     onSubmit: async (fd) => {
       const to = fd.get('to'); if (to === devStage(d)) return closeModal();
       const m = { id: uid(), stage: 'move', to, at: fd.get('at'), note: (fd.get('note') || '').trim() };
+      if (!await saveDevice(c, d.id, { stage: to, milestones: [...(d.milestones || []), m], ...(to === 'released' ? { bench: false } : {}) })) return;
       closeModal();
-      await saveDevice(c, d.id, { stage: to, milestones: [...(d.milestones || []), m], ...(to === 'released' ? { bench: false } : {}) });
       toast(`${devName(d)} → ${stageLabel(to)}`);
     },
   });
@@ -1144,8 +1239,7 @@ function editTaskModal(caseId, taskId, devId) {
       <div class="field"><label>Due date</label><input class="input" type="date" name="due" value="${esc(t.due || '')}"></div>
       <label class="row" style="gap:8px;cursor:pointer"><input type="checkbox" name="flag" ${t.flag ? 'checked' : ''} style="accent-color:var(--p-critical)"> ⚑ Flag as important</label></div>`,
     onSubmit: async (fd) => {
-      closeModal();
-      await mutateTasks(caseId, (ts) => { const x = ts.find((y) => y.id === taskId); x.text = fd.get('text').trim() || x.text; x.due = fd.get('due') || ''; x.flag = !!fd.get('flag'); }, devId);
+      if (await mutateTasks(caseId, (ts) => { const x = ts.find((y) => y.id === taskId); x.text = fd.get('text').trim() || x.text; x.due = fd.get('due') || ''; x.flag = !!fd.get('flag'); }, devId)) closeModal();
     },
   });
 }
@@ -1194,6 +1288,49 @@ async function handleAction(el, e) {
       toast(r.copied ? 'Data copied — now using the new folder' : 'Now using the new folder');
       return render();
     }
+    case 'backup-now': {
+      el.disabled = true; el.textContent = 'Backing up…';
+      try {
+        const r = await api('POST', 'backups');
+        toast(`Backup saved and verified: ${r.files} files, ${fmtSize(r.size)}`);
+      } catch (x) { toast(`Backup failed: ${x.message}`, true); }
+      await loadBackups(); return render();
+    }
+    case 'backup-verify': {
+      const r = await api('POST', 'backups/verify', { name: el.dataset.name });
+      return r.ok ? toast(`✓ Backup intact: all ${r.files} files match their checksums`) : toast(`Backup damaged: ${r.error}`, true);
+    }
+    case 'backup-restore': {
+      const e2 = (S.bk.backups || []).find((x) => x.name === el.dataset.name); if (!e2) return;
+      return restoreModal({ name: e2.name }, e2);
+    }
+    case 'backup-restore-file': {
+      if (!window.pywebview || !window.pywebview.api) return toast('Only available in the desktop app', true);
+      const path = await window.pywebview.api.pick_backup(); if (!path) return;
+      const r = await api('POST', 'backups/verify', { path });
+      if (!r.ok) return toast(`Can't restore that file: ${r.error}`, true);
+      return restoreModal({ path }, r.info);
+    }
+    case 'backup-folder-open': return api('POST', 'backups/open-folder').catch((x) => toast(x.message, true));
+    case 'backup-folder-change': {
+      if (!window.pywebview || !window.pywebview.api) return toast('Only available in the desktop app', true);
+      const path = await window.pywebview.api.pick_folder(); if (!path) return;
+      S.settings = await api('PUT', 'settings', { backupDir: path });
+      await loadBackups(); toast('Backups will be saved there. Existing backups stay where they are.'); return render();
+    }
+    case 'backup-folder-default': S.settings = await api('PUT', 'settings', { backupDir: '' }); await loadBackups(); return render();
+    case 'backup-auto': S.settings = await api('PUT', 'settings', { autoBackup: el.dataset.val === 'on' }); await loadBackups(); return render();
+    case 'backup-keep': S.settings = await api('PUT', 'settings', { backupKeep: +el.dataset.val }); await loadBackups(); toast(`Keeping the last ${el.dataset.val} backups`); return render();
+    case 'notes-to-log': {
+      const ta = $('[data-field="notes"]'); if (!ta) return;
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim();
+      const text = sel || ta.value.trim();
+      if (!text) return toast('The notes are empty. Type something first, or write straight into the log.', true);
+      if (!(await confirmModal('Add to the case log?', `<div class="muted" style="margin-bottom:8px">${sel ? 'The selected text' : 'All of the working notes'} will be added as a <b>permanent, timestamped log entry</b>. It can't be edited or deleted afterwards. The working notes stay as they are.</div>
+        <div class="log-preview">${esc(text)}</div>`, 'Add to log'))) return;
+      const entry = await api('POST', `cases/${c.id}/log`, { text });
+      S.log.push(entry); toast('Added to the case log'); return render();
+    }
     case 'radar-mode': localStorage.setItem('radarMode', el.dataset.val); return render();
     case 'lead-number': S.settings.leadNumber = el.dataset.val; S.settings = await api('PUT', 'settings', { leadNumber: el.dataset.val }); toast(el.dataset.val === 'agency' ? 'Leading with agency case #' : 'Leading with local case #'); return render();
     case 'motion': localStorage.setItem('motion', el.dataset.val); document.documentElement.classList.toggle('no-motion', el.dataset.val === 'off'); toast(el.dataset.val === 'off' ? 'Animations off' : 'Animations on'); return render();
@@ -1220,7 +1357,7 @@ async function handleAction(el, e) {
     }
     case 'complete-task': {
       const t = taskList(getCase(el.dataset.case), el.dataset.dev).find((x) => x.id === el.dataset.task);
-      await mutateTasks(el.dataset.case, (ts) => { const x = ts.find((y) => y.id === el.dataset.task); x.done = true; x.completedAt = new Date().toISOString(); }, el.dataset.dev);
+      if (!await mutateTasks(el.dataset.case, (ts) => { const x = ts.find((y) => y.id === el.dataset.task); x.done = true; x.completedAt = new Date().toISOString(); }, el.dataset.dev)) return;
       return toast(`✓ ${t ? t.text : 'Task'} — done`);
     }
     case 'flag-task': return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.flag = !t.flag; }, el.dataset.dev);
@@ -1259,16 +1396,15 @@ async function handleAction(el, e) {
     case 'add-device': return deviceModal(null);
     case 'dev-expand': if (e.target.closest('[data-action]') !== el) return; S.devOpen = S.devOpen === el.dataset.dev ? null : el.dataset.dev; return render();
     case 'dev-filter': S.devFilter = el.dataset.val; return render();
-    case 'dev-request': { const d = findDev(c, el.dataset.dev); await saveDevice(c, d.id, { notRequested: !d.notRequested, ...(d.notRequested ? {} : { bench: false }) }); return toast(d.notRequested ? `${devName(d)} requested for exam` : `${devName(d)} marked not requested`); }
-    case 'dev-bench': { const d = findDev(c, el.dataset.dev); await saveDevice(c, d.id, { bench: !d.bench }); return toast(d.bench ? `${devName(d)} off the bench` : `⚡ ${devName(d)} is on your bench`); }
+    case 'dev-request': { const d = findDev(c, el.dataset.dev); if (!await saveDevice(c, d.id, { notRequested: !d.notRequested, ...(d.notRequested ? {} : { bench: false }) })) return; return toast(d.notRequested ? `${devName(d)} requested for exam` : `${devName(d)} marked not requested`); }
+    case 'dev-bench': { const d = findDev(c, el.dataset.dev); if (!await saveDevice(c, d.id, { bench: !d.bench })) return; return toast(d.bench ? `${devName(d)} off the bench` : `⚡ ${devName(d)} is on your bench`); }
     case 'dev-prio': { const d = findDev(c, el.dataset.dev); return saveDevice(c, d.id, { priority: el.dataset.val === c.priority && !d.priority ? '' : el.dataset.val }); }
     case 'edit-device': return deviceModal(el.dataset.dev);
     case 'delete-device': {
       const d = c.devices.find((x) => x.id === el.dataset.dev);
       closeModal();
       if (await confirmModal('Remove device?', `Remove <b>${esc(d.item ? 'Item ' + d.item : d.type)}</b> ${esc(d.makeModel || '')} from this case? The removal is recorded in the log.`, 'Remove', true)) {
-        await saveCase(c.id, { devices: c.devices.filter((x) => x.id !== d.id) });
-        toast('Device removed');
+        if (await saveCase(c.id, { devices: c.devices.filter((x) => x.id !== d.id) })) toast('Device removed');
       }
       return;
     }
@@ -1400,8 +1536,8 @@ document.addEventListener('submit', async (e) => {
       const fd = new FormData(form);
       const text = (fd.get('text') || '').trim(); if (!text) return;
       const t = { id: uid(), text, done: false, due: fd.get('due') || '', flag: !!fd.get('flag'), created: new Date().toISOString() };
+      if (!await mutateTasks(S.current.id, (ts) => ts.push(t), form.dataset.dev)) return; // failed: leave the typed text in the box
       form.reset();
-      await mutateTasks(S.current.id, (ts) => ts.push(t), form.dataset.dev);
       const inp = $(`[data-fk="${form.querySelector('[name=text]').dataset.fk}"]`); if (inp) inp.focus();
     }
     if (kind === 'add-note' && S.current) {

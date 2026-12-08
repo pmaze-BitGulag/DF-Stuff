@@ -882,3 +882,32 @@ body.sph-lock { overflow: hidden; }
 .kv > span:nth-child(odd) { color: var(--muted); white-space: nowrap; }
 .kv > span:nth-child(even) { overflow-wrap: anywhere; }
 .enc-ic { font-size: 11px; vertical-align: 1px; }
+
+/* ---- backups */
+.bk-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
+.ok > .bk-dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.warn > .bk-dot { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.bad > .bk-dot { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+.bk-chip { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 8px; color: var(--muted); font-size: 12px; text-decoration: none; }
+.bk-chip:hover { background: var(--panel2); color: var(--text); }
+.bk-chip.warn { color: var(--warn); } .bk-chip.bad { color: var(--bad); }
+.bk-status { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-weight: 600; }
+.bk-status.warn { color: var(--warn); } .bk-status.bad { color: var(--bad); }
+.bk-warn { margin-top: 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: var(--warn); background: rgba(255, 179, 71, 0.08); border: 1px solid rgba(255, 179, 71, 0.3); }
+.bk-banner { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 12px; margin: -4px 0 16px; font-size: 13.5px;
+  background: rgba(255, 179, 71, 0.08); border: 1px solid rgba(255, 179, 71, 0.35); }
+.bk-banner.bad { background: rgba(255, 92, 122, 0.08); border-color: rgba(255, 92, 122, 0.4); }
+.rs-list { margin: 14px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; color: var(--muted); }
+.rs-list b { color: var(--text); }
+
+/* ---- working notes (scratch) vs case log (permanent): make the difference obvious */
+.tag-scratch, .tag-perm { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; letter-spacing: 0.02em; }
+.tag-scratch svg, .tag-perm svg { width: 12px; height: 12px; }
+.tag-scratch { color: var(--warn); background: rgba(255, 179, 71, 0.1); border: 1px dashed rgba(255, 179, 71, 0.5); }
+.tag-perm { color: var(--ok); background: rgba(60, 207, 145, 0.1); border: 1px solid rgba(60, 207, 145, 0.4); }
+.notes-card { border-style: dashed; border-color: rgba(255, 179, 71, 0.35); }
+.notes-card .card-head h3::before { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.notes-card textarea { background-image: repeating-linear-gradient(transparent 0 25px, rgba(255, 179, 71, 0.05) 25px 26px); }
+.notes-foot { display: flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.notes-foot span { flex: 1; }
+.log-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font-size: 13px; }

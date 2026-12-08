@@ -133,6 +133,12 @@ class JsApi:
         r = _window.create_file_dialog(kind)
         return r[0] if r else None
 
+    def pick_backup(self):
+        import webview
+        kind = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
+        r = _window.create_file_dialog(kind, file_types=("Case Tracker backup (*.zip)", "All files (*.*)"))
+        return r[0] if r else None
+
 
 def run_webview(url) -> bool:
     global _window
@@ -210,6 +216,23 @@ def selftest() -> int:
         call("POST", f"cases/{c['id']}/log", {"text": "note"})
         log = call("GET", f"cases/{c['id']}")["log"]
         assert any("imaged — GrayKey" in l["text"] for l in log), log
+        # backup -> change -> restore brings the old state back, and a tampered zip is refused
+        bk = call("POST", "backups")
+        assert bk["files"] >= 3 and call("POST", "backups/verify", {"name": bk["name"]})["ok"], bk
+        call("PUT", f"cases/{c['id']}", {"title": "Changed after backup"})
+        rs = call("POST", "backups/restore", {"name": bk["name"]})
+        assert call("GET", f"cases/{c['id']}")["case"]["title"] == "Selftest", rs
+        assert any(b["preRestore"] for b in call("GET", "backups")["backups"])
+        import zipfile
+        bad = tmp / "tampered.zip"
+        with zipfile.ZipFile(bk["path"]) as zi, zipfile.ZipFile(bad, "w") as zo:
+            for n in zi.namelist():
+                zo.writestr(n, zi.read(n).replace(b"Selftest", b"Tampered") if n.endswith("case.json") else zi.read(n))
+        try:
+            call("POST", "backups/restore", {"path": str(bad)})
+            raise AssertionError("tampered backup was restored")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
         call("POST", f"cases/{c['id']}/archive", {"disposition": "done"})
         arch = list((tmp / "data" / "archive").iterdir())
         assert len(arch) == 1 and (arch[0] / "case_summary.html").exists()

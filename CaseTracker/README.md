@@ -56,10 +56,14 @@ Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, 
   - A compact header shows the case #, its status (*Not started → In progress → Complete*, worked out from the devices) and a **stage strip** showing how many devices are in each stage. Click a stage to filter the list.
   - **Devices** (the main tab): one row per device with its stage, next step, due date, priority and a ✓ button. Click a row for the device's **history** (every milestone with date and time), optional **notes & to-dos** (e.g. "get passcode from detective"), its own priority and due date, and its details. Every device has an **Encryption** field (not encrypted, encrypted with or without the key, partially encrypted) plus the encryption type or software (BitLocker, VeraCrypt, FileVault…; the suggestion list is editable in Settings). Encrypted devices show a 🔒. Phone-style lock states (BFU/AFU) only appear for phones and tablets. Devices you hold but aren't examining can be marked **Not requested for exam**: they stay listed but stay off your queues until you request them. *Save & add another* makes logging a stack of items quick.
   - **Case details:** local case #, outside agency and case #, lab request #, case agent, offense, tags, legal authority type and warrant #, tools (rolled up from the devices), and working notes.
-  - **Case log:** append-only and timestamped. It holds milestones, devices added or removed, detail edits, hold and archive, plus your own entries. Day-to-day clicks (bench, priority, to-dos) aren't logged.
+  - **Working notes vs. the case log.** These are kept deliberately separate and look different in the app:
+    - **Working notes** (dashed amber card, labelled *Scratchpad · not in the case log*): your scratchpad. You can edit or erase them at any time, they aren't timestamped, and they aren't part of the record. *Add to log…* copies the selected text (or all of it) into a permanent log entry after you confirm.
+    - **Case log** (labelled *Permanent*): It holds milestones, devices added or removed, detail edits, hold and archive, plus your own entries. Day-to-day clicks (bench, priority, to-dos) aren't logged.
   - **On Hold** toggle with a reason (waiting on a warrant, passcode, the DA…).
 - **Close & archive.** The whole case folder moves to `data/archive/`, and a printable `case_summary.html` is written inside it. Archived cases are read-only and searchable, and you can reopen them.
 - **Global search** (press `/`) covers active and archived cases: case numbers, agents, serials/IMEIs, hashes, tools, tags and to-dos.
+- **Backups, built in.** See [Backups](#backups) below.
+- **Saves are confirmed.** If a save fails (a disk error, the data folder going missing), you get a *Not saved* message and the dialog stays open with what you typed. A success message only appears after the record is actually written.
 - Dark theme. Keyboard shortcuts: `N` new case, `/` search, `Esc` close a dialog, `Ctrl+Enter` save a log entry.
 
 ## Where your data lives
@@ -70,11 +74,32 @@ data/
   active/<case-id>/        case.json, log.jsonl, files/   (drop reports/screenshots in files/)
   archive/<closed-date>_<case-no>__<case-id>/   same, plus case_summary.html
   trash/                   "deleted" cases end up here; nothing is hard-deleted
+  backups/                 daily checksummed zip backups (the location can be changed)
 ```
 
 To keep the data somewhere else, such as an encrypted volume or a network share you back up, set the `CASETRACKER_DATA` environment variable to that folder before you start the app. To use a different port, set `CASETRACKER_PORT`.
 
 > `data/` is git-ignored so case data never gets committed.
+
+## Backups
+
+**Settings → Backups** handles this. You don't need to copy folders by hand.
+
+- **What's in a backup:** one zip (`DFCaseTracker-backup-YYYYMMDD-HHMMSS.zip`) of every active, archived and trashed case plus your settings. A `manifest.json` inside records the app version, the time, case counts and a **SHA-256 for every file**. Each backup is read back and checked against those hashes right after it's written.
+- **When it runs:** automatically **once a day** while the app is in use (you can turn this off), or whenever you press **Back up now**.
+- **How many are kept:** the last 30 (choose 7–90). Older ones are removed. *Before restore* safety copies are never removed automatically.
+- **Where they go:** `data/backups/` by default. **Choose another drive or a network share with *Change…***. The app warns you while backups sit on the same drive as the case data, because one disk failure would take out both.
+- **Problems are shown on screen:**
+  - the sidebar always shows when the last backup ran
+  - the dashboard shows a banner if the last backup failed, or none has run in over 2 days
+- **Verify** re-checks any backup's hashes.
+- **Restore** (from the list, or *Restore from file…* for a zip you copied elsewhere):
+  1. The zip is verified first. If any file doesn't match its hash, nothing is touched.
+  2. A *Before restore* backup of your current data is made.
+  3. The current data is **moved aside** into `data/_replaced-by-restore-<time>/`. It isn't deleted.
+  4. The backup is put in place, and every restored case gets a log entry recording the restore: which backup, when it was made, and where the replaced data went.
+
+  If anything goes wrong partway (for example, a file in a case folder is open in another program), the restore is undone and your data is left as it was.
 
 ## Upgrading from 1.3 or earlier
 
