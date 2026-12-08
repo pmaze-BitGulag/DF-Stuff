@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 APP_DIR = Path(__file__).resolve().parent
 # When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
 STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"

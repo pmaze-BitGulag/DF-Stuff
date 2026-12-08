@@ -19,12 +19,12 @@ The app opens in its own window, not a browser tab. It uses Microsoft's WebView2
 - Only one copy runs at a time. The local data service is locked to the app window with a random token for each launch, so other programs or users on the PC can't read your cases from it.
 
 ### Building the installer yourself
-GitHub Actions builds it automatically (`.github/workflows/casetracker-windows.yml`): PyInstaller → self-test → Inno Setup installer → silent-install test → uninstall test. Pushing a tag like `casetracker-v1.1.0` also publishes a Release. To build by hand on a Windows PC:
+GitHub Actions builds it automatically (`.github/workflows/casetracker-windows.yml`): PyInstaller → self-test → Inno Setup installer → silent-install test → uninstall test. Pushing a tag like `casetracker-v1.2.0` also publishes a Release. To build by hand on a Windows PC:
 ```
 pip install -r packaging/requirements-desktop.txt
 python packaging/write_version_info.py
 pyinstaller --noconfirm packaging/DFCaseTracker.spec
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 packaging\installer.iss
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.0 packaging\installer.iss
 ```
 
 ## Running from source (any OS, browser mode)

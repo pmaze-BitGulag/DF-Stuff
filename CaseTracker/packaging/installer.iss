@@ -1,5 +1,5 @@
 ; Inno Setup script for DF Case Tracker. Built by .github/workflows/casetracker-windows.yml:
-;   ISCC.exe /DAppVersion=1.1.0 packaging\installer.iss
+;   ISCC.exe /DAppVersion=1.2.0 packaging\installer.iss
 ; Installs per-user by default (no admin rights needed); the user can choose "all users" instead.
 ; Case data is NOT stored in the install folder and is never removed by the uninstaller.
 
