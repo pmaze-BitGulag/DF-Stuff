@@ -247,6 +247,7 @@ function render() {
   const typed = fk && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae.type !== 'checkbox' ? ae.value : null;
 
   Radar.stop(); Sphere.stop();
+  if (S.route.name !== 'dashboard') { Sphere.selId = null; Sphere.dist = Sphere.HOME.dist; Sphere.cxOff = 0; Sphere.target = null; document.body.classList.remove('sph-lock'); }
   renderNav();
   const r = S.route;
   const views = { dashboard: viewDashboard, board: viewBoard, cases: viewCases, archive: viewArchive, settings: viewSettings, case: viewCase, archived: viewCase };
@@ -334,11 +335,11 @@ function viewDashboard() {
     ${stat(devPending, 'Devices in progress', '', 'phone')}
   </div>
   <div class="dash2">
-    <div class="card hud radar-card">
-      <div class="card-head"><h3>Case ${radarMode() === 'sphere' ? 'Sphere' : 'Radar'}</h3><span class="hint">${radarMode() === 'sphere' ? 'higher = due sooner · red cap = overdue · wedge = stage · beam = priority · drag to spin' : 'centre = most urgent · slice = stage · colour = priority · size = devices'}</span>
+    <div class="card hud radar-card ${radarMode() === 'sphere' ? 'space' : ''}">
+      <div class="card-head"><h3>Case ${radarMode() === 'sphere' ? 'Galaxy' : 'Radar'}</h3><span class="hint">${radarMode() === 'sphere' ? 'higher = due sooner · red cap = overdue · wedge = stage · drag to orbit · scroll to fly · click a star' : 'centre = most urgent · slice = stage · colour = priority · size = devices'}</span>
         <div class="seg sm" style="margin-left:auto"><button class="${radarMode() === 'sphere' ? 'on' : ''}" data-action="radar-mode" data-val="sphere">3D</button><button class="${radarMode() === 'flat' ? 'on' : ''}" data-action="radar-mode" data-val="flat">Flat</button></div></div>
       <div class="radar-wrap" id="radar"><canvas></canvas><div class="radar-tip"></div>
-        ${radarMode() === 'sphere' ? `<div class="sph-ctl"><button data-sph="spin" title="Auto-rotate">⟳</button><button data-sph="in" title="Zoom in">+</button><button data-sph="out" title="Zoom out">−</button><button data-sph="reset" title="Reset view">⌂</button></div>` : ''}</div>
+        ${radarMode() === 'sphere' ? `<div class="sph-ctl"><button data-sph="full" title="Full screen (Esc to exit)">⛶</button><button data-sph="spin" title="Auto-rotate">⟳</button><button data-sph="in" title="Fly in">+</button><button data-sph="out" title="Fly out">−</button><button data-sph="reset" title="Reset view">⌂</button></div><div class="sph-detail"></div>` : ''}</div>
       <div class="radar-legend">${S.meta.priorities.map((p) => `<span><i style="background:var(--p-${p.key});box-shadow:0 0 8px var(--p-${p.key})"></i>${esc(p.label)}</span>`).join('')}
         <span><i class="pulse-dot"></i>Overdue</span><span><i class="link-dot"></i>Same agency / agent</span></div>
     </div>

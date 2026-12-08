@@ -40,7 +40,7 @@ This needs Python 3.8+. It opens at `http://127.0.0.1:8765` in your browser, and
 ## What's in it
 
 - **Dashboard**
-  - A rotating 3D **Case Sphere**. Higher on the globe means due sooner, the red polar cap means overdue, each wedge of longitude is an exam stage, and the beacon height shows priority. Drag to spin, use the buttons to zoom, or hover a task in the Mission Queue and the globe turns to that case. A **Flat** toggle switches to the 2D radar.
+  - The **Case Galaxy**: a 3D globe made of stars, with a spiral galaxy turning inside it. Each case is a bright star. Higher on the globe means due sooner, the red nebula cap means overdue, each wedge of longitude is an exam stage, and longer star-spikes mean higher priority. Drag to orbit and scroll to fly in and out. **Click a star** to fly to it and open a panel with deadlines, open tasks (which you can tick off right there) and devices. Press Esc to back out, and use ⛶ for full screen. Hovering a task in the Mission Queue turns the globe to that case. A **Flat** toggle switches to the 2D radar.
   - A **Focus Queue** ranks your cases by priority plus deadlines: due date, legal and warrant deadline, court date, and overdue tasks. Each case shows *why* it's ranked where it is and what its next task is. **Pin** a case to force it to the top.
   - **Coming Up** is a 30-day timeline of due dates, legal deadlines, court dates and task due dates.
   - **Open Tasks** lists the open tasks from every case, and you can check them off right there.
