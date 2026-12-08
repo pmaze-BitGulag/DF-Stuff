@@ -4,15 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DF Case Tracker</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236b8cff'/><text x='16' y='21' font-size='13' font-family='Arial' font-weight='bold' text-anchor='middle' fill='white'>DF</text></svg>">
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="styles.css">
-  <script>if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');</script>
+  <script>if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');
+    if (localStorage.getItem('motion') === 'off') document.documentElement.classList.add('no-motion');</script>
 </head>
 <body>
+  <canvas id="bgfx" aria-hidden="true"></canvas>
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-logo">DF</div>
+        <div class="brand-logo"><img src="icon.png" alt=""></div>
         <div><div class="brand-name">Case Tracker</div><div class="brand-sub" id="brandSub">Digital Forensics</div></div>
       </div>
       <button class="btn primary" style="justify-content:center;margin-bottom:12px" data-action="new-case">
@@ -48,6 +50,7 @@
   </div>
   <div class="toasts" id="toasts"></div>
   <div id="modalRoot"></div>
+  <script src="viz.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

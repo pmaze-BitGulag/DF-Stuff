@@ -145,6 +145,8 @@ const ICONS = {
   play: '<path d="M7 5v14l12-7z"/>',
   reopen: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>',
   note: '<path d="M4 4h16v12H8l-4 4z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M12 3 2 20h20zM12 10v4M12 17h.01"/>',
 };
 const icon = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
 function deviceIcon(type) {
@@ -227,11 +229,17 @@ function render() {
   try { sel = fk ? [ae.selectionStart, ae.selectionEnd] : null; } catch { sel = null; }
   const typed = fk && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae.type !== 'checkbox' ? ae.value : null;
 
+  Radar.stop();
   renderNav();
   const r = S.route;
   const views = { dashboard: viewDashboard, board: viewBoard, cases: viewCases, archive: viewArchive, settings: viewSettings, case: viewCase, archived: viewCase };
   $('#page').innerHTML = (views[r.name] || viewDashboard)() + datalists();
   if (r.name === 'board') wireBoard();
+  if ((r.name === 'dashboard' || !views[r.name]) && $('#radar')) {
+    Radar.mount($('#radar'), S.cases);
+    if (S._lastView !== 'dashboard') countUp($('#page'));
+  }
+  S._lastView = r.name;
 
   if (fk) {
     const el = $(`[data-fk="${CSS.escape(fk)}"]`);
@@ -254,10 +262,31 @@ function renderNav() {
 }
 
 // ---------------------------------------------------------------------------- dashboard
+function allOpenTasksOrdered() {
+  return S.cases.flatMap((c) => openTasks(c).map((t) => ({ t, c, d: t.due ? daysUntil(t.due) : null, u: urgency(c).score })))
+    .sort((a, b) => {
+      const oa = a.d !== null && a.d < 0, ob = b.d !== null && b.d < 0;
+      if (oa !== ob) return oa ? -1 : 1;                       // overdue first
+      if (!!a.t.flag !== !!b.t.flag) return a.t.flag ? -1 : 1;   // then flagged
+      const da = a.d ?? 9999, db = b.d ?? 9999;
+      if (da !== db) return da - db;                           // then soonest due
+      return b.u - a.u;                                        // then most urgent case
+    });
+}
+function heat(d) {
+  if (d === null) return 'var(--faint)';
+  if (d < 0) return 'var(--bad)';
+  if (d === 0) return 'var(--p-critical)';
+  if (d <= 3) return 'var(--p-high)';
+  if (d <= 7) return 'var(--p-medium)';
+  return 'var(--accent)';
+}
+const dueText = (d) => d === null ? 'no date' : d < 0 ? `${-d}d overdue` : d === 0 ? 'due today' : d === 1 ? 'tomorrow' : `in ${d}d`;
+
 function viewDashboard() {
   const cases = S.cases.map((c) => ({ c, u: urgency(c) })).sort((a, b) => b.u.score - a.u.score);
-  const tasks = S.cases.flatMap((c) => openTasks(c).map((t) => ({ t, c })));
-  const overdueTasks = tasks.filter(({ t }) => t.due && daysUntil(t.due) < 0).length;
+  const tasks = allOpenTasksOrdered();
+  const overdueTasks = tasks.filter((x) => x.d !== null && x.d < 0).length;
   const overdueCases = S.cases.filter((c) => daysUntil(c.dueDate) !== null && daysUntil(c.dueDate) < 0).length;
   const due7 = S.cases.filter((c) => { const d = daysUntil(c.dueDate); return d !== null && d >= 0 && d <= 7; }).length;
   const hot = S.cases.filter((c) => c.priority === 'critical' || c.priority === 'high').length;
@@ -267,46 +296,100 @@ function viewDashboard() {
   const name = S.settings.examiner ? ', ' + esc(S.settings.examiner.split(' ')[0]) : '';
 
   if (!S.cases.length) {
-    return `<div class="page-head"><div><h1>${greet}${name}</h1><div class="sub">No active cases yet.</div></div></div>
-      <div class="card empty" style="padding:60px 20px"><div class="big">🗂️</div>
-      <div style="font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px">Add your first case</div>
-      <div style="margin-bottom:18px">Everything lives in plain files on this computer. Nothing leaves your machine.</div>
+    return `<div class="page-head"><div><div class="hud-label">Situation report</div><h1>${greet}${name}</h1><div class="sub">No active cases yet.</div></div></div>
+      <div class="card hud empty" style="padding:70px 20px"><div class="big">🛰️</div>
+      <div style="font-size:17px;font-weight:600;color:var(--text);margin-bottom:6px">Your radar is clear</div>
+      <div style="margin-bottom:18px">Add a case and it appears on the radar, the runway and your mission queue.</div>
       <button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div>`;
   }
-
+  const stat = (n, label, cls, ic) => `<div class="stat ${cls}"><div class="stat-ic">${icon(ic)}</div><div class="n" data-count="${n}">${n}</div><div class="l">${label}</div></div>`;
   return `
   <div class="page-head">
-    <div><h1>${greet}${name}</h1><div class="sub">Here's what needs your attention, ranked by priority and deadlines.</div></div>
+    <div><div class="hud-label">Situation report · ${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
+      <h1>${greet}${name}</h1><div class="sub">${overdueCases + overdueTasks ? `<span style="color:var(--bad)">${overdueCases + overdueTasks} thing${overdueCases + overdueTasks > 1 ? 's' : ''} overdue.</span> ` : 'Nothing overdue. '}Closest to the centre of the radar = do it first.</div></div>
     <div class="actions"><a class="btn" href="#/board">${icon('board')}Board</a><button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div>
   </div>
   <div class="stats">
-    <div class="stat"><div class="n">${S.cases.length}</div><div class="l">Active cases</div></div>
-    <div class="stat ${hot ? 'warn' : ''}"><div class="n">${hot}</div><div class="l">Critical / high priority</div></div>
-    <div class="stat ${due7 ? 'warn' : ''}"><div class="n">${due7}</div><div class="l">Cases due in 7 days</div></div>
-    <div class="stat ${overdueCases + overdueTasks ? 'bad' : 'ok'}"><div class="n">${overdueCases + overdueTasks}</div><div class="l">Overdue (${overdueCases} cases · ${overdueTasks} tasks)</div></div>
-    <div class="stat"><div class="n">${devPending}</div><div class="l">Devices still in progress</div></div>
+    ${stat(S.cases.length, 'Active cases', '', 'folder')}
+    ${stat(hot, 'Critical / high', hot ? 'warn' : '', 'flag')}
+    ${stat(due7, 'Due in 7 days', due7 ? 'warn' : '', 'clock')}
+    ${stat(overdueCases + overdueTasks, `Overdue · ${overdueCases} case${overdueCases === 1 ? '' : 's'} · ${overdueTasks} task${overdueTasks === 1 ? '' : 's'}`, overdueCases + overdueTasks ? 'bad' : 'ok', 'alert')}
+    ${stat(devPending, 'Devices in progress', '', 'phone')}
   </div>
-  <div class="dash">
-    <div class="dash-col">
-      <div class="card">
-        <div class="card-head"><h3>Focus Queue</h3><span class="hint">Work top-down. Pin a case to force it to the top.</span></div>
-        ${cases.slice(0, 8).map(({ c, u }, i) => focusItem(c, u, i)).join('')}
-        ${cases.length > 8 ? `<div style="text-align:center;margin-top:10px"><a class="btn sm ghost" href="#/cases">View all ${cases.length} cases →</a></div>` : ''}
-      </div>
-      <div class="card">${tasksPanel(tasks)}</div>
+  <div class="dash2">
+    <div class="card hud radar-card">
+      <div class="card-head"><h3>Case Radar</h3><span class="hint">centre = most urgent · slice = stage · colour = priority · size = devices</span></div>
+      <div class="radar-wrap" id="radar"><canvas></canvas><div class="radar-tip"></div></div>
+      <div class="radar-legend">${S.meta.priorities.map((p) => `<span><i style="background:var(--p-${p.key});box-shadow:0 0 8px var(--p-${p.key})"></i>${esc(p.label)}</span>`).join('')}
+        <span><i class="pulse-dot"></i>Overdue</span><span><i class="link-dot"></i>Same agency / agent</span></div>
     </div>
     <div class="dash-col">
-      <div class="card">${upcomingPanel()}</div>
-      <div class="card">${stageChart()}</div>
+      ${nextActionCard(tasks[0])}
+      <div class="card">${missionQueue(tasks.slice(1))}</div>
+    </div>
+  </div>
+  <div class="card hud" style="margin-top:20px">
+    <div class="card-head"><h3>Deadline Runway</h3><span class="hint">next 3 weeks · every lane is a case · click to open</span></div>
+    ${runway(S.cases)}
+  </div>
+  <div class="dash" style="margin-top:20px">
+    <div class="card">
+      <div class="card-head"><h3>Focus Queue</h3><span class="hint">all cases ranked · pin one to force it to the top</span></div>
+      ${cases.slice(0, 8).map(({ c, u }, i) => focusItem(c, u, i)).join('')}
+      ${cases.length > 8 ? `<div style="text-align:center;margin-top:10px"><a class="btn sm ghost" href="#/cases">View all ${cases.length} cases →</a></div>` : ''}
+    </div>
+    <div class="card">${pipeline()}</div>
+  </div>`;
+}
+
+function nextActionCard(x) {
+  if (!x) return `<div class="card hud next-card"><div class="hud-label">Next action</div><div class="na-text">All tasks complete ✨</div><div class="muted">Add tasks to a case and the most urgent one appears here.</div></div>`;
+  const { t, c, d } = x;
+  return `<div class="card hud next-card" style="--hc:${heat(d)}">
+    <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(d)}">${t.flag ? '⚑ ' : ''}${dueText(d)}</span></div>
+    <div class="na-text">${esc(t.text)}</div>
+    <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${esc(caseTitle(c))}</b><div class="muted mono" style="font-size:11.5px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div>${prioPill(c.priority)}</div>
+    <div class="row" style="margin-top:14px;gap:8px">
+      <button class="btn primary" data-action="complete-task" data-case="${c.id}" data-task="${t.id}">${icon('check')}Done</button>
+      <button class="btn" data-action="open-case" data-id="${c.id}">Open case</button>
+      <span class="grow"></span>
+      <button class="btn icon ghost" title="Edit / reschedule" data-action="edit-task" data-case="${c.id}" data-task="${t.id}">${icon('edit')}</button>
     </div>
   </div>`;
 }
 
+function missionQueue(list) {
+  const lim = S.showAllTasks ? list.length : 9;
+  return `<div class="card-head"><h3>Mission Queue</h3><span class="hint">in order · overdue → flagged → soonest</span></div>
+    ${list.length ? list.slice(0, lim).map(({ t, c, d }, i) => `<div class="mq-row" style="--hc:${heat(d)}">
+      <span class="mq-n">${i + 2}</span>
+      <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-task="${t.id}" title="Mark done">
+      <div class="mq-txt"><div>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</div>
+        <div class="mq-case" data-action="open-case" data-id="${c.id}">${sigil(c, 14)}${esc(caseTitle(c))}</div></div>
+      <span class="mq-due">${dueText(d)}</span>
+    </div>`).join('') : '<div class="empty" style="padding:16px">Nothing else queued.</div>'}
+    ${list.length > 9 ? `<div style="text-align:center;margin-top:8px"><button class="btn sm ghost" data-action="toggle-all-tasks">${S.showAllTasks ? 'Show fewer' : `Show all ${list.length}`}</button></div>` : ''}`;
+}
+
+function pipeline() {
+  const st = S.meta.stages;
+  const counts = st.map((s) => S.cases.filter((c) => c.stage === s.key));
+  const max = Math.max(1, ...counts.map((x) => x.length));
+  return `<div class="card-head"><h3>Exam Pipeline</h3><span class="right"><a class="btn sm ghost" href="#/board">Board →</a></span></div>
+    <div class="pipe">${st.map((s, i) => {
+      const n = counts[i].length;
+      return `<a class="pipe-node ${n ? 'has' : ''}" href="#/board" style="--k:${n / max}">
+        <div class="pipe-orb"><span>${n}</span></div><div class="pipe-l">${esc(s.label)}</div>
+        <div class="pipe-sig">${counts[i].slice(0, 4).map((c) => sigil(c, 16)).join('')}${n > 4 ? `<span class="faint">+${n - 4}</span>` : ''}</div></a>`;
+    }).join('<div class="pipe-link"><i></i></div>')}</div>
+    ${S.cases.some((c) => c.onHold) ? `<div class="muted" style="font-size:12.5px;margin-top:10px">⏸ ${S.cases.filter((c) => c.onHold).length} on hold</div>` : ''}`;
+}
+
 function focusItem(c, u, i) {
   const nt = nextTask(c);
-  return `<div class="focus-item ${i === 0 ? 'top' : ''}" data-action="open-case" data-id="${c.id}">
-    <span class="prio-bar" style="background:var(--p-${c.priority})"></span>
-    <div class="rank">${i + 1}</div>
+  return `<div class="focus-item ${i === 0 ? 'top' : ''}" data-action="open-case" data-id="${c.id}" style="--h:${caseHue(c)}">
+    <span class="prio-bar" style="background:var(--p-${c.priority});box-shadow:0 0 10px var(--p-${c.priority})"></span>
+    <div class="rank-sig">${sigil(c, 38)}<span class="rank-n">${i + 1}</span></div>
     <div style="min-width:0">
       <div class="t">${esc(caseTitle(c))} ${prioPill(c.priority)}</div>
       <div class="meta">${caseNums(c) || '<span class="faint">No case numbers yet</span>'}</div>
@@ -315,21 +398,6 @@ function focusItem(c, u, i) {
     </div>
     <div>${stageMini(c)}</div>
   </div>`;
-}
-
-function tasksPanel(tasks) {
-  const sorted = tasks.sort((a, b) => {
-    const da = a.t.due ? daysUntil(a.t.due) : 9999, db = b.t.due ? daysUntil(b.t.due) : 9999;
-    const oa = da < 0, ob = db < 0;
-    if (oa !== ob) return oa ? -1 : 1;
-    if (!!a.t.flag !== !!b.t.flag) return a.t.flag ? -1 : 1;
-    if (da !== db) return da - db;
-    return urgency(b.c).score - urgency(a.c).score;
-  });
-  const lim = S.showAllTasks ? sorted.length : 10;
-  return `<div class="card-head"><h3>Open Tasks</h3><span class="hint">${tasks.length} across all cases</span></div>
-    ${sorted.length ? sorted.slice(0, lim).map(({ t, c }) => taskRow(t, c, true)).join('') : '<div class="empty">Nothing open. Nice.</div>'}
-    ${sorted.length > 10 ? `<div style="text-align:center;margin-top:8px"><button class="btn sm ghost" data-action="toggle-all-tasks">${S.showAllTasks ? 'Show fewer' : `Show all ${sorted.length}`}</button></div>` : ''}`;
 }
 
 function taskRow(t, c, showCase, readonly) {
@@ -349,62 +417,6 @@ function taskRow(t, c, showCase, readonly) {
   </div>`;
 }
 
-function upcomingPanel() {
-  const ev = [];
-  const horizon = 30;
-  for (const c of S.cases) {
-    const add = (iso, kind, color, extra = '') => {
-      const d = daysUntil(iso); if (d === null || d > horizon) return;
-      if (d < 0 && kind === 'Received') return;
-      ev.push({ d, iso, kind, color, c, extra });
-    };
-    add(c.dueDate, 'Due', 'var(--accent)');
-    add(c.authorityExpires, 'Legal', 'var(--p-critical)', c.legalAuthority);
-    add(c.courtDate, 'Court', 'var(--accent2)');
-    for (const t of openTasks(c)) add(t.due, 'Task', 'var(--p-high)', t.text);
-  }
-  ev.sort((a, b) => a.d - b.d);
-  if (!ev.length) return `<div class="card-head"><h3>Coming Up</h3><span class="hint">next ${horizon} days</span></div><div class="empty">No deadlines in the next ${horizon} days.</div>`;
-  const groups = new Map();
-  for (const e of ev) {
-    const k = e.d < 0 ? 'overdue' : e.iso;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(e);
-  }
-  let out = `<div class="card-head"><h3>Coming Up</h3><span class="hint">next ${horizon} days</span></div>`;
-  for (const [k, list] of groups) {
-    let label, cls = '';
-    if (k === 'overdue') { label = 'Overdue / past'; cls = 'past'; }
-    else {
-      const d = daysUntil(k);
-      label = d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : parseD(k).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-      if (d === 0) cls = 'today';
-      label += d > 1 ? ` <span class="faint">· ${d}d</span>` : '';
-    }
-    out += `<div class="timeline-day"><div class="d ${cls}">${label}</div>
-      ${list.map((e) => `<div class="tl-item" style="--c:${e.color}" data-action="open-case" data-id="${e.c.id}">
-        <div class="k">${e.kind}</div>
-        <div class="v">${e.kind === 'Task' ? esc(e.extra) : esc(caseTitle(e.c))}
-          <div class="muted">${e.kind === 'Task' ? esc(caseTitle(e.c)) : esc([e.c.localCaseNo, e.extra].filter(Boolean).join(' · '))}${k === 'overdue' ? ` · ${-e.d}d ago` : ''}</div></div>
-      </div>`).join('')}</div>`;
-  }
-  return out;
-}
-
-function stageChart() {
-  const max = Math.max(1, ...S.meta.stages.map((s) => S.cases.filter((c) => c.stage === s.key).length));
-  const held = S.cases.filter((c) => c.onHold).length;
-  return `<div class="card-head"><h3>Workload by Stage</h3><span class="right"><a class="btn sm ghost" href="#/board">Open board →</a></span></div>
-    ${S.meta.stages.map((s) => {
-      const n = S.cases.filter((c) => c.stage === s.key).length;
-      return `<a href="#/board" style="display:grid;grid-template-columns:96px 1fr 24px;gap:10px;align-items:center;margin-bottom:8px;color:inherit">
-        <span class="muted" style="font-size:12.5px">${esc(s.label)}</span>
-        <span style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden"><i style="display:block;height:100%;width:${(n / max) * 100}%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:6px"></i></span>
-        <b style="text-align:right">${n}</b></a>`;
-    }).join('')}
-    ${held ? `<div class="muted" style="font-size:12.5px;margin-top:6px">⏸ ${held} case${held > 1 ? 's' : ''} on hold</div>` : ''}`;
-}
-
 // ---------------------------------------------------------------------------- board
 function viewBoard() {
   const f = S.board.prio;
@@ -420,11 +432,14 @@ function viewBoard() {
 function boardCard(c, u) {
   const tt = (c.tasks || []).length, td = (c.tasks || []).filter((t) => t.done).length;
   const dd = daysUntil(c.dueDate);
-  return `<div class="bcard" draggable="true" data-id="${c.id}" data-action="open-case">
-    <span class="bar" style="background:var(--p-${c.priority})"></span>
-    ${c.pinned ? `<span class="pin">${icon('pin').replace('<svg', '<svg width="14" height="14"')}</span>` : ''}
-    <div class="t">${esc(caseTitle(c))}</div>
-    <div class="nums">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
+  const nd = nearestDeadline(c);
+  const win = Math.max(1, (dd ?? (nd ? nd.d : 0)) - (daysUntil(c.receivedDate) ?? -14));
+  return `<div class="bcard" draggable="true" data-id="${c.id}" data-action="open-case" style="--h:${caseHue(c)}">
+    <span class="bar" style="background:var(--p-${c.priority});box-shadow:0 0 10px var(--p-${c.priority})"></span>
+    <div class="bc-top">${sigil(c, 34)}<div style="min-width:0;flex:1">
+      <div class="t">${c.pinned ? '📌 ' : ''}${esc(caseTitle(c))}</div>
+      <div class="nums">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · ')) || '&nbsp;'}</div></div>
+      ${nd ? `<div class="bc-ring" title="${esc(nd.kind)} ${dueText(nd.d)}">${ringGauge(nd.d, win, heat(nd.d), 40)}<small class="${nd.d <= 0 ? 'bad' : ''}">${nd.d < 0 ? 'over' : nd.d === 0 ? 'today' : nd.d === 1 ? 'day' : 'days'}</small></div>` : ''}</div>
     <div class="foot">${prioPill(c.priority)}
       ${c.onHold ? '<span class="pill warn">⏸ Hold</span>' : ''}
       ${dd !== null ? `<span class="pill ${dueClass(dd)}">${dd < 0 ? `${-dd}d overdue` : 'Due ' + fmtDate(c.dueDate)}</span>` : ''}
@@ -492,7 +507,7 @@ function viewCases() {
       const dd = daysUntil(c.dueDate); const tt = (c.tasks || []).length; const td = tt - openTasks(c).length;
       return `<tr data-action="open-case" data-id="${c.id}">
         <td class="muted">${L.sort === 'score' && L.dir === 1 ? i + 1 : ''}${c.pinned ? ' 📌' : ''}</td>
-        <td><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></td>
+        <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div></div></td>
         <td>${prioPill(c.priority)}</td>
         <td>${esc(stageLabel(c.stage))}${c.onHold ? ' <span class="pill warn">Hold</span>' : ''}</td>
         <td>${esc(c.agency)}<div class="muted" style="font-size:12px">${esc(c.caseAgent)}</div></td>
@@ -513,7 +528,7 @@ function viewArchive() {
     <div class="card" style="padding:4px 6px"><table class="table"><thead><tr><th>Closed</th><th>Case</th><th>Agency</th><th>Offense</th><th>Devices</th><th>Disposition</th></tr></thead><tbody>
     ${rows.map((c) => `<tr data-action="open-archived" data-id="${c.id}">
       <td class="muted">${fmtDate((c.archivedAt || '').slice(0, 10), true)}</td>
-      <td><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></td>
+      <td><div class="row" style="gap:10px">${sigil(c, 30)}<div><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted mono" style="font-size:12px">${esc([c.localCaseNo, c.agencyCaseNo].filter(Boolean).join(' · '))}</div></div></div></td>
       <td>${esc(c.agency)}<div class="muted" style="font-size:12px">${esc(c.caseAgent)}</div></td>
       <td>${esc(c.offense)}</td><td>${(c.devices || []).length}</td>
       <td class="muted" style="max-width:280px">${esc(c.disposition)}</td></tr>`).join('') || `<tr><td colspan="6" class="empty">${S.archive.length ? 'No matches.' : 'Closed cases will show up here.'}</td></tr>`}
@@ -542,6 +557,9 @@ function viewSettings() {
         ${S.meta.desktop ? `<button class="btn sm" data-action="change-data-folder">Change…</button>` : ''}</div>
       <div class="muted" style="margin-top:8px">Back this folder up. ${S.meta.desktop ? 'You can move it to an encrypted drive or a backed-up network share with <b>Change…</b>.' : 'To keep it somewhere else, set the <span class="mono">CASETRACKER_DATA</span> environment variable.'}
         Avoid cloud-synced folders (OneDrive, Dropbox) for case data unless your agency approves it.</div>
+      <div class="row" style="margin-top:12px;gap:10px"><span class="muted">Animations</span>
+        <div class="seg"><button class="${localStorage.getItem('motion') !== 'off' ? 'on' : ''}" data-action="motion" data-val="on">On</button><button class="${localStorage.getItem('motion') === 'off' ? 'on' : ''}" data-action="motion" data-val="off">Off</button></div>
+        <span class="faint" style="font-size:12px">Radar sweep, background network, glowing effects. Also off automatically if Windows "Animation effects" is off.</span></div>
       <div class="row wrap" style="margin-top:12px;gap:16px"><span><span class="kbd">N</span> New case</span><span><span class="kbd">/</span> Search</span><span><span class="kbd">Esc</span> Close dialog</span><span><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> Save log entry</span></div>
     </div>`;
 }
@@ -559,7 +577,11 @@ function viewCase() {
     const d = ro ? null : daysUntil(c[key]); // countdowns mean nothing once a case is closed
     const cls = key === 'receivedDate' ? '' : dueClass(d, warn);
     const cd = d === null ? '' : key === 'receivedDate' ? `<span class="countdown ok">${d === 0 ? 'today' : -d + 'd ago'}</span>` : `<span class="countdown ${cls}">${d < 0 ? `${-d}d past` : rel(d)}</span>`;
-    return `<div class="date-box ${cls === 'ok' ? '' : cls}"><label>${label} ${cd}</label><input type="date" value="${esc(c[key])}" data-field="${key}" data-fk="f-${key}" ${dis}></div>`;
+    const rec = daysUntil(c.receivedDate);
+    const ring = key === 'receivedDate'
+      ? ringGauge(d === null ? null : -d, null, 'var(--accent)', 54, 'days').replace(/stroke-dasharray="[^"]*" transform/, 'stroke-dasharray="0 999" transform')
+      : ringGauge(d, d === null ? 30 : Math.max(1, d - (rec ?? -14)), d === null ? 'var(--faint)' : heat(d), 54, d === null ? '' : d < 0 ? 'over' : 'days');
+    return `<div class="date-box ${cls === 'ok' ? '' : cls}">${ring}<div class="db-r"><label>${label} ${cd}</label><input type="date" value="${esc(c[key])}" data-field="${key}" data-fk="f-${key}" ${dis}></div></div>`;
   };
 
   const hero = `
@@ -568,11 +590,11 @@ function viewCase() {
   ${c.onHold && !ro ? `<div class="readonly-banner">${icon('pause').replace('<svg', '<svg width="18" height="18"')}<span><b>On hold.</b></span>
     <input class="input" style="max-width:420px" placeholder="Reason (waiting on warrant, passcode, lab, DA…)" value="${esc(c.holdReason)}" data-field="holdReason" data-fk="f-holdReason">
     <button class="btn sm" data-action="toggle-hold">${icon('play')}Resume</button></div>` : ''}
-  <div class="case-hero" style="--pc:var(--p-${c.priority})">
+  <div class="case-hero hud" style="--pc:var(--p-${c.priority});--h:${caseHue(c)}">
     <div class="top">
       <div style="flex:1;min-width:300px">
         <a href="${ro ? '#/archive' : '#/cases'}" class="muted" style="font-size:12.5px;display:inline-flex;align-items:center;gap:3px">${icon('back').replace('<svg', '<svg width="14" height="14"')}${ro ? 'Archive' : 'All cases'}</a>
-        <input class="title-input" value="${esc(c.title)}" placeholder="Case title (e.g. Doe – Child Exploitation)" data-field="title" data-fk="f-title" ${dis}>
+        <div class="hero-title">${sigil(c, 64, 'hero-sigil')}<input class="title-input" value="${esc(c.title)}" placeholder="Case title (e.g. Doe – Child Exploitation)" data-field="title" data-fk="f-title" ${dis}></div>
         <div class="nums">
           ${c.localCaseNo ? `<span class="tag"><b>Local</b><span class="mono">${esc(c.localCaseNo)}</span></span>` : ''}
           ${c.agencyCaseNo ? `<span class="tag"><b>${esc(c.agency || 'Agency')}</b><span class="mono">${esc(c.agencyCaseNo)}</span></span>` : ''}
@@ -672,6 +694,7 @@ function caseDevices(c, ro) {
   const order = S.meta.deviceStatuses.map((s) => s.key).filter((k) => !['unable', 'returned'].includes(k));
   return `<div class="row" style="margin-bottom:14px"><span class="muted">${devs.length} device${devs.length === 1 ? '' : 's'} · ${devs.filter((d) => DONE_DEV.includes(d.status)).length} complete</span><span class="grow"></span>
       ${ro ? '' : `<button class="btn primary" data-action="add-device">${icon('plus')}Add device</button>`}</div>
+    ${devs.length ? `<div class="card hud" style="margin-bottom:16px;padding:10px 18px"><div class="card-head" style="margin:6px 0 0"><h3>Evidence Map</h3><span class="hint">click an item to open it · moving links = work in progress</span></div>${evidenceGraph(c, ro)}</div>` : ''}
     ${devs.length ? `<div class="devices">${devs.map((d) => {
       const si = order.indexOf(d.status || 'received');
       const pipe = d.status === 'unable' ? order.map(() => '<i class="on"></i>').join('') : order.map((_, k) => `<i class="${(k <= si || d.status === 'returned') ? 'on' : ''}"></i>`).join('');
@@ -917,6 +940,7 @@ async function handleAction(el, e) {
       toast(r.copied ? 'Data copied — now using the new folder' : 'Now using the new folder');
       return render();
     }
+    case 'motion': localStorage.setItem('motion', el.dataset.val); document.documentElement.classList.toggle('no-motion', el.dataset.val === 'off'); toast(el.dataset.val === 'off' ? 'Animations off' : 'Animations on'); return render();
     case 'toggle-all-tasks': S.showAllTasks = !S.showAllTasks; return render();
     case 'toggle-done': S.showDone = !S.showDone; return render();
     case 'board-prio': S.board.prio = el.dataset.val; return render();
@@ -937,6 +961,11 @@ async function handleAction(el, e) {
     case 'toggle-task': {
       const done = el.checked;
       return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.done = done; t.completedAt = done ? new Date().toISOString() : null; });
+    }
+    case 'complete-task': {
+      const t = (getCase(el.dataset.case).tasks || []).find((x) => x.id === el.dataset.task);
+      await mutateTasks(el.dataset.case, (ts) => { const x = ts.find((y) => y.id === el.dataset.task); x.done = true; x.completedAt = new Date().toISOString(); });
+      return toast(`✓ ${t ? t.text : 'Task'} — done`);
     }
     case 'flag-task': return mutateTasks(el.dataset.case, (ts) => { const t = ts.find((x) => x.id === el.dataset.task); t.flag = !t.flag; });
     case 'edit-task': return editTaskModal(el.dataset.case, el.dataset.task);
@@ -1109,8 +1138,8 @@ function runSearch() {
   const res = [...S.cases.map((c) => ({ c, arch: false })), ...S.archive.map((c) => ({ c, arch: true }))].filter(({ c }) => caseMatches(c, q)).slice(0, 12);
   searchSel = Math.min(searchSel, Math.max(0, res.length - 1));
   box.innerHTML = res.map(({ c, arch }, i) => `<div class="sr ${i === searchSel ? 'sel' : ''}" data-go="${arch ? 'archived' : 'case'}/${c.id}">
-    ${arch ? '<span class="pill">Archived</span>' : prioPill(c.priority)}
-    <div style="min-width:0"><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted" style="font-size:12px">${caseNums(c)}</div></div></div>`).join('')
+    ${sigil(c, 30)}
+    <div style="min-width:0;flex:1"><div style="font-weight:600">${esc(caseTitle(c))}</div><div class="muted" style="font-size:12px">${caseNums(c)}</div></div>${arch ? '<span class="pill">Archived</span>' : prioPill(c.priority)}</div>`).join('')
     || '<div class="sr muted">No matches</div>';
   box.hidden = false;
 }
@@ -1143,6 +1172,7 @@ $('#globalSearch').addEventListener('blur', () => setTimeout(() => { $('#searchR
   $('#brandSub').textContent = S.settings.unit || 'Digital Forensics';
   $('#themeLabel').textContent = document.documentElement.classList.contains('light') ? 'Dark mode' : 'Light mode';
   $('#todayLabel').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  Plexus.start();
   window.addEventListener('hashchange', onRoute);
   // refresh when returning to the tab (e.g. after editing files elsewhere) and at midnight-ish for countdowns
   window.addEventListener('focus', async () => { if (!S.modal && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) { await refreshLists(); if (S.route.name !== 'case' && S.route.name !== 'archived') render(); } });
