@@ -501,3 +501,402 @@ function evidenceGraph(c, ro) {
     ${!devs.length ? `<text x="${cx}" y="${cy + 70}" text-anchor="middle" class="eg-s" fill="var(--muted)">No evidence items yet</text>` : ''}
   </svg>`;
 }
+
+// ============================================================================ 3D case sphere
+// Same reading as the flat radar, in 3D: the closer a case sits to the glowing core the sooner it's due
+// (inside the red core = overdue). Each wedge of longitude is an exam stage; colour = priority;
+// size = number of devices. Drag to spin, buttons to zoom, hover a case anywhere on the dashboard
+// and the globe turns to show it.
+function radarTip(tip, c) {
+  const nd = nearestDeadline(c);
+  tip.innerHTML = `<div class="row" style="gap:10px">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:11.5px">${caseSub(c)}</div></div></div>
+    <div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${prioPill(c.priority)}<span class="pill">${esc(stageLabel(c.stage))}</span>${nd ? `<span class="pill ${nd.d < 0 ? 'bad' : nd.d <= 3 ? 'warn' : ''}">${esc(nd.kind)} ${nd.d < 0 ? `${-nd.d}d overdue` : rel(nd.d)}</span>` : ''}</div>
+    ${nextTask(c) ? `<div style="margin-top:8px;font-size:12.5px"><span class="muted">Next:</span> ${esc(nextTask(c).text)}</div>` : ''}`;
+}
+
+// urgency = latitude: the higher on the globe, the sooner it's due; the red polar cap is overdue
+const DEG = Math.PI / 180;
+const SPHERE_BANDS = [
+  { d: 0, lat: 42, label: 'TODAY' },
+  { d: 3, lat: 26, label: '3 DAYS' },
+  { d: 7, lat: 10, label: '1 WEEK' },
+  { d: 14, lat: -8, label: '2 WEEKS' },
+  { d: 30, lat: -28, label: '30 DAYS' },
+];
+const OVERDUE_LAT = 52;
+function sphereLat(days) {
+  if (days === null) return -56 * DEG;
+  if (days < 0) return (60 + Math.min(-days, 10) * 1.3) * DEG;
+  if (days >= 30) return (-28 - Math.min((days - 30) / 60, 1) * 14) * DEG;
+  const K = SPHERE_BANDS;
+  for (let i = 0; i < K.length - 1; i++) if (days <= K[i + 1].d) return (K[i].lat + ((days - K[i].d) / (K[i + 1].d - K[i].d)) * (K[i + 1].lat - K[i].lat)) * DEG;
+  return -28 * DEG;
+}
+const BEAM = { critical: 0.34, high: 0.25, medium: 0.17, low: 0.11 };
+
+const Sphere = {
+  raf: 0, nodes: [], prev: new Map(), hover: null, focusId: null,
+  yaw: 0.5, pitch: 0.55, zoom: 1, spin: true, vYaw: 0, vPitch: 0, target: null, last: 0,
+  stop() {
+    cancelAnimationFrame(this.raf); this.raf = 0;
+    if (this.ro) this.ro.disconnect(); this.ro = null;
+    this.prev = new Map(this.nodes.map((n) => [n.c.id, n.cur]));
+  },
+  mount(wrap, cases) {
+    this.stop();
+    this.wrap = wrap;
+    const canvas = wrap.querySelector('canvas'), tip = wrap.querySelector('.radar-tip');
+    this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.tip = tip;
+    this.hover = null; this.focusId = null; this.target = null;
+    const stages = S.meta.stages, sw = (Math.PI * 2) / stages.length;
+    this.sw = sw;
+    const ranked = cases.map((c) => ({ c, s: urgency(c).score })).sort((a, b) => b.s - a.s).slice(0, 7).map((x) => x.c.id);
+    this.nodes = [];
+    stages.forEach((s, si) => {
+      const list = cases.filter((c) => c.stage === s.key).sort((a, b) => urgency(b).score - urgency(a).score);
+      list.forEach((c, i) => {
+        const rnd = seeded(hashStr(c.id));
+        const nd = nearestDeadline(c);
+        const k = list.length > 1 ? i / (list.length - 1) : 0.5;
+        const lon = sw * si + sw * (0.18 + 0.64 * k) + (rnd() - 0.5) * sw * 0.08;
+        const lat = sphereLat(nd ? nd.d : null) + (rnd() - 0.5) * 4 * DEG;
+        const p = this.prev.get(c.id);
+        this.nodes.push({
+          c, nd, lon, lat, rr: 1, size: 4.5 + Math.min((c.devices || []).length, 6) * 1.2, beam: BEAM[c.priority] || 0.15,
+          cur: p ? { ...p } : { lon: lon - 1.6, lat: lat * 0.3, rr: 1 },
+          label: ranked.includes(c.id),
+        });
+      });
+    });
+    this.links = [];
+    for (let i = 0; i < this.nodes.length; i++) for (let j = i + 1; j < this.nodes.length; j++) {
+      const a = this.nodes[i].c, b = this.nodes[j].c;
+      if ((a.agency && a.agency === b.agency) || (a.caseAgent && a.caseAgent === b.caseAgent)) this.links.push([this.nodes[i], this.nodes[j], (hashStr(a.id + b.id) % 1000) / 1000]);
+    }
+    // drifting data motes around the globe
+    if (!this.motes) { const r = seeded(99); this.motes = Array.from({ length: 110 }, () => ({ lat: Math.asin(r() * 2 - 1), lon: r() * 6.283, s: 0.00004 + r() * 0.00012, rr: 1.06 + r() * 0.16 })); }
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = wrap.clientWidth, h = wrap.clientHeight;
+      canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.W = w; this.H = h; this.kick();
+    };
+    resize();
+    this.ro = new ResizeObserver(resize); this.ro.observe(wrap);
+
+    // ---- interaction
+    let drag = null;
+    canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; canvas.setPointerCapture(e.pointerId); this.target = null; };
+    canvas.onpointermove = (e) => {
+      const b = canvas.getBoundingClientRect();
+      const x = e.clientX - b.left, y = e.clientY - b.top;
+      if (drag) {
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+        this.yaw += dx * 0.0065; this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch + dy * 0.0065));
+        this.vYaw = dx * 0.0065; this.vPitch = dy * 0.0065;
+        if (drag.moved > 4) { this.hover = null; tip.style.display = 'none'; canvas.style.cursor = 'grabbing'; }
+        return this.kick();
+      }
+      let best = null, bz = -1e9;
+      for (const n of this.nodes) {
+        if (n.px === undefined) continue;
+        const dx = n.px - x, dy = n.py - y, rad = n.pr + 7;
+        if (dx * dx + dy * dy < rad * rad && n.pz > bz) { bz = n.pz; best = n; }
+      }
+      if (best !== this.hover) this.kick();
+      this.hover = best;
+      canvas.style.cursor = best ? 'pointer' : 'grab';
+      if (best) {
+        radarTip(tip, best.c);
+        tip.style.display = 'block';
+        tip.style.left = Math.min(best.px + 16, this.W - tip.offsetWidth - 8) + 'px';
+        tip.style.top = Math.max(8, Math.min(best.py - 20, this.H - tip.offsetHeight - 8)) + 'px';
+      } else tip.style.display = 'none';
+    };
+    canvas.onpointerup = () => {
+      const click = drag && drag.moved < 5;
+      drag = null; canvas.style.cursor = this.hover ? 'pointer' : 'grab';
+      if (click && this.hover) location.hash = `#/case/${this.hover.c.id}/overview`;
+    };
+    canvas.onpointerleave = () => { if (!drag) { this.hover = null; tip.style.display = 'none'; this.kick(); } };
+    canvas.ondblclick = () => this.reset();
+    const ctl = wrap.querySelector('.sph-ctl');
+    if (ctl) ctl.onclick = (e) => {
+      const b = e.target.closest('[data-sph]'); if (!b) return;
+      const a = b.dataset.sph;
+      if (a === 'in') this.zoom = Math.min(1.7, this.zoom * 1.15);
+      if (a === 'out') this.zoom = Math.max(0.6, this.zoom / 1.15);
+      if (a === 'reset') return this.reset();
+      if (a === 'spin') { this.spin = !this.spin; b.classList.toggle('on', this.spin); }
+      this.kick();
+    };
+    if (ctl) ctl.querySelector('[data-sph="spin"]').classList.toggle('on', this.spin);
+    this.frame = this.frame.bind(this);
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  },
+  reset() { this.zoom = 1; this.target = { yaw: 0.5, pitch: 0.55 }; this.vYaw = this.vPitch = 0; this.kick(); },
+  // turn the globe so a case faces you (used when hovering a case elsewhere on the dashboard)
+  focus(id) {
+    if (this.focusId === id) return;
+    this.focusId = id;
+    const n = id && this.nodes.find((x) => x.c.id === id);
+    if (n) {
+      let ty = -n.lon; const d = Math.atan2(Math.sin(ty - this.yaw), Math.cos(ty - this.yaw));
+      this.target = { yaw: this.yaw + d, pitch: Math.max(0.25, Math.min(0.8, 0.35 + n.lat * 0.35)) };
+    } else this.target = null;
+    this.kick();
+  },
+  // with animations off we only draw when something changes
+  kick() { if (!Motion.on && this.ctx && !this.raf) this.raf = requestAnimationFrame(this.frame); },
+  frame(t) {
+    const motion = Motion.on;
+    this.raf = 0;
+    const dt = Math.min(50, t - this.last); this.last = t;
+    let busy = false;
+    if (this.target) {
+      const ky = this.target.yaw - this.yaw, kp = this.target.pitch - this.pitch;
+      this.yaw += ky * 0.09; this.pitch += kp * 0.09; this.vYaw = 0; this.vPitch = 0;
+      if (Math.abs(ky) < 0.002 && Math.abs(kp) < 0.002) this.target = null; busy = true;
+    } else {
+      if (Math.abs(this.vYaw) > 0.0004) { this.yaw += this.vYaw; this.vYaw *= 0.93; busy = true; }
+      if (Math.abs(this.vPitch) > 0.0004) { this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch + this.vPitch)); this.vPitch *= 0.9; busy = true; }
+      if (motion && this.spin && !this.hover && !this.focusId) this.yaw += dt * 0.00018;
+    }
+    for (const n of this.nodes) {
+      const e = motion ? 0.07 : 1;
+      n.cur.lon += (n.lon - n.cur.lon) * e; n.cur.lat += (n.lat - n.cur.lat) * e; n.cur.rr += (n.rr - n.cur.rr) * e;
+    }
+    this.draw(motion ? t : 0);
+    if (motion || busy) this.raf = requestAnimationFrame(this.frame);
+  },
+  draw(t) {
+    const { ctx, W, H } = this;
+    const light = document.documentElement.classList.contains('light');
+    const acc = cssVar('--accent'), text = cssVar('--text'), muted = cssVar('--muted');
+    const grid = light ? 'rgba(50,80,160,' : 'rgba(110,180,255,';
+    const PC = PRIO_COLOR();
+    const R = Math.max(70, Math.min(W - 230, H - 80) / 2) * this.zoom;
+    const cx = W / 2, cy = H / 2 + 6, D = R * 3.4;
+    const cyw = Math.cos(this.yaw), syw = Math.sin(this.yaw), cp = Math.cos(this.pitch), spt = Math.sin(this.pitch);
+    // sphere coords (r in units of R) -> screen
+    const P = (r, lat, lon) => {
+      const cl = Math.cos(lat), x = r * R * cl * Math.sin(lon), y = r * R * Math.sin(lat), z = r * R * cl * Math.cos(lon);
+      const x1 = x * cyw + z * syw, z1 = -x * syw + z * cyw;
+      const y1 = y * cp - z1 * spt, z2 = y * spt + z1 * cp;
+      const f = D / (D - z2);
+      return [cx + x1 * f, cy - y1 * f, z2 / R, f];
+    };
+    ctx.clearRect(0, 0, W, H);
+
+    // atmosphere
+    const atm = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 1.35);
+    atm.addColorStop(0, light ? 'rgba(74,108,247,.08)' : 'rgba(60,120,255,.10)');
+    atm.addColorStop(0.72, light ? 'rgba(74,108,247,.05)' : 'rgba(76,201,255,.06)');
+    atm.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = atm; ctx.beginPath(); ctx.arc(cx, cy, R * 1.35, 0, 6.283); ctx.fill();
+
+    // ---- morphing wire mesh (outer shell)
+    const tt = t * 0.001;
+    const disp = (la, lo) => 1 + (t ? 0.028 * Math.sin(3 * la + tt * 1.3) * Math.cos(4 * lo - tt * 0.8) + 0.016 * Math.sin(5 * lo + 2 * la + tt * 1.9) : 0);
+    const NL = 24, NO = 48, G = [];
+    for (let i = 0; i <= NL; i++) {
+      const la = -Math.PI / 2 + (Math.PI * i) / NL, row = [];
+      for (let j = 0; j <= NO; j++) { const lo = (6.283 * j) / NO; row.push(P(disp(la, lo), la, lo)); }
+      G.push(row);
+    }
+    const back = new Path2D(), front = new Path2D();
+    const seg = (a, b) => { const p = (a[2] + b[2]) < 0 ? back : front; p.moveTo(a[0], a[1]); p.lineTo(b[0], b[1]); };
+    for (let i = 2; i < NL; i += 2) for (let j = 0; j < NO; j++) seg(G[i][j], G[i][j + 1]);
+    for (let j = 0; j < NO; j += 2) for (let i = 1; i < NL - 1; i++) seg(G[i][j], G[i + 1][j]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = grid + (light ? '.10)' : '.07)'); ctx.stroke(back);
+    ctx.strokeStyle = grid + (light ? '.28)' : '.22)'); ctx.stroke(front);
+    // lattice nodes twinkle on the front face
+    for (let i = 2; i < NL; i += 2) for (let j = 0; j < NO; j += 2) {
+      const p = G[i][j]; if (p[2] < 0.15) continue;
+      const tw = t ? 0.5 + 0.5 * Math.sin(tt * 2 + i * 1.7 + j * 2.3) : 0.5;
+      ctx.fillStyle = grid + (0.12 + tw * 0.35 * p[2]).toFixed(3) + ')';
+      ctx.fillRect(p[0] - 1, p[1] - 1, 2, 2);
+    }
+
+    // ---- urgency bands (latitude rings) + overdue polar cap
+    const origin = P(0, 0, 0);
+    const ringPts = (latD, r = 1) => { const out = []; for (let j = 0; j <= 72; j++) { const lo = (6.283 * j) / 72; out.push(P(disp(latD * DEG, lo) * r, latD * DEG, lo)); } return out; };
+    const strokeRing = (pts, fr, bk, w) => {
+      for (let j = 0; j < pts.length - 1; j++) {
+        const z = (pts[j][2] + pts[j + 1][2]) / 2;
+        ctx.strokeStyle = z > 0 ? fr : bk; ctx.lineWidth = w;
+        ctx.beginPath(); ctx.moveTo(pts[j][0], pts[j][1]); ctx.lineTo(pts[j + 1][0], pts[j + 1][1]); ctx.stroke();
+      }
+    };
+    const pulse = t ? 0.5 + 0.5 * Math.sin(t * 0.004) : 0.6;
+    // the cap: fill the overdue zone, glow at the pole
+    const cap = ringPts(OVERDUE_LAT);
+    const pole = P(1, Math.PI / 2, 0);
+    const capG = ctx.createRadialGradient(pole[0], pole[1], 0, pole[0], pole[1], R * 0.6);
+    capG.addColorStop(0, `rgba(255,80,110,${(0.42 + pulse * 0.2).toFixed(3)})`);
+    capG.addColorStop(1, 'rgba(255,60,100,0.06)');
+    ctx.fillStyle = capG; ctx.beginPath(); cap.forEach((q, k) => (k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.fill();
+    strokeRing(cap, `rgba(255,92,122,${(0.65 + pulse * 0.3).toFixed(3)})`, 'rgba(255,92,122,.25)', 1.8);
+    const bandLabels = [{ lat: OVERDUE_LAT + 6, label: 'OVERDUE', red: true }];
+    SPHERE_BANDS.forEach((b) => {
+      strokeRing(ringPts(b.lat), grid + (light ? '.45)' : '.38)'), grid + '.08)', 1.1);
+      bandLabels.push({ lat: b.lat, label: b.label });
+    });
+    // band labels sit just outside the globe's left edge so they never move while it spins
+    ctx.font = '600 9.5px ui-monospace, Menlo, Consolas, monospace'; ctx.textAlign = 'right';
+    const leftLon = -this.yaw - Math.PI / 2;
+    const bandBoxes = [];
+    bandLabels.forEach((b) => {
+      const q = P(1.04, b.lat * DEG, leftLon);
+      bandBoxes.push({ x0: q[0] - 70, x1: q[0] - 2, y0: q[1] - 8, y1: q[1] + 6 });
+      ctx.fillStyle = b.red ? 'rgba(255,110,135,.95)' : grid + '.75)';
+      ctx.fillText(b.label, q[0] - 6, q[1] + 3);
+    });
+    ctx.textAlign = 'left';
+
+    // ---- stage wedges: boundary meridians + labels around the equator
+    const stages = S.meta.stages, sw = this.sw;
+    stages.forEach((s, si) => {
+      const lo = sw * si, pts = [];
+      for (let k = 0; k <= 30; k++) { const la = -1.35 + (2.7 * k) / 30; pts.push(P(disp(la, lo) * 1.001, la, lo)); }
+      ctx.lineWidth = 1.4;
+      for (let k = 0; k < 30; k++) {
+        const z = (pts[k][2] + pts[k + 1][2]) / 2;
+        ctx.strokeStyle = grid + (z > 0 ? 0.18 + z * 0.3 : 0.06).toFixed(3) + ')';
+        ctx.beginPath(); ctx.moveTo(pts[k][0], pts[k][1]); ctx.lineTo(pts[k + 1][0], pts[k + 1][1]); ctx.stroke();
+      }
+    });
+    const stageLbl = stages.map((s, si) => {
+      const p = P(1.2, -40 * DEG, sw * (si + 0.5));
+      return { s, p, n: this.nodes.filter((x) => x.c.stage === s.key).length };
+    });
+
+    // ---- scan band sweeping pole to pole
+    if (t) {
+      const sl = Math.sin(t * 0.00045) * 1.25, ring = [];
+      for (let j = 0; j <= 64; j++) ring.push(P(1.005, sl, (6.283 * j) / 64));
+      for (let j = 0; j < 64; j++) {
+        const z = (ring[j][2] + ring[j + 1][2]) / 2; if (z < -0.1) continue;
+        ctx.strokeStyle = `rgba(76,201,255,${(0.15 + 0.55 * Math.max(0, z)).toFixed(3)})`; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(ring[j][0], ring[j][1]); ctx.lineTo(ring[j + 1][0], ring[j + 1][1]); ctx.stroke();
+      }
+      this.scanLat = sl;
+    }
+
+    // ---- motes
+    for (const m of this.motes) {
+      const p = P(m.rr, m.lat, m.lon + (t || 0) * m.s);
+      ctx.fillStyle = grid + (p[2] > 0 ? 0.15 + p[2] * 0.4 : 0.06).toFixed(3) + ')';
+      ctx.fillRect(p[0], p[1], 1.6, 1.6);
+    }
+
+    // ---- project nodes
+    for (const n of this.nodes) {
+      const p = P(n.cur.rr, n.cur.lat, n.cur.lon);
+      n.px = p[0]; n.py = p[1]; n.pz = p[2]; n.pr = n.size * p[3];
+    }
+    // links between related cases: arcs bowing outward, with a travelling pulse
+    for (const [a, b, ph] of this.links) {
+      const pts = [];
+      for (let k = 0; k <= 18; k++) {
+        const s = k / 18;
+        let lon = a.cur.lon + Math.atan2(Math.sin(b.cur.lon - a.cur.lon), Math.cos(b.cur.lon - a.cur.lon)) * s;
+        const lat = a.cur.lat + (b.cur.lat - a.cur.lat) * s, r = (a.cur.rr + (b.cur.rr - a.cur.rr) * s) * (1 + 0.22 * Math.sin(Math.PI * s));
+        pts.push(P(r, lat, lon));
+      }
+      const z = (a.pz + b.pz) / 2;
+      ctx.strokeStyle = `rgba(139,92,246,${(z > 0 ? 0.35 : 0.14).toFixed(2)})`; ctx.lineWidth = 1.2;
+      ctx.beginPath(); pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
+      if (t) { const q = pts[Math.floor((((t * 0.00035 + ph) % 1) + 1) % 1 * 18)]; ctx.fillStyle = 'rgba(190,160,255,.9)'; ctx.beginPath(); ctx.arc(q[0], q[1], 2, 0, 6.283); ctx.fill(); }
+    }
+
+    // back stage labels first (dim), front ones after the nodes
+    const drawStage = (L) => {
+      const a = L.p[2] > 0.15 ? 1 : (L.p[2] + 0.45) / 0.6;
+      if (a <= 0.02) return;
+      ctx.globalAlpha = Math.min(1, a);
+      ctx.textAlign = 'center';
+      ctx.font = '700 10.5px ui-monospace, Menlo, Consolas, monospace';
+      ctx.fillStyle = L.n ? text : muted; ctx.fillText(L.s.label.toUpperCase(), L.p[0], L.p[1] - 4);
+      ctx.font = '700 14px ui-monospace, Menlo, Consolas, monospace';
+      ctx.fillStyle = L.n ? acc : muted; ctx.fillText(String(L.n), L.p[0], L.p[1] + 12);
+      ctx.globalAlpha = 1;
+    };
+    stageLbl.filter((L) => L.p[2] <= 0).forEach(drawStage);
+
+    // nodes back-to-front, each with a spoke to the core so depth/urgency reads
+    const order = [...this.nodes].sort((a, b) => a.pz - b.pz);
+    for (const n of order) {
+      const col = PC[n.c.priority] || acc;
+      const front = n.pz > 0, hov = this.hover === n || this.focusId === n.c.id;
+      const fade = front ? 1 : Math.max(0.12, 0.3 + 0.5 * n.pz);
+      const tip3 = P(1 + n.beam * (hov ? 1.25 : 1), n.cur.lat, n.cur.lon);
+      n.tx = tip3[0]; n.ty = tip3[1];
+      const bg2 = ctx.createLinearGradient(n.px, n.py, tip3[0], tip3[1]);
+      bg2.addColorStop(0, col); bg2.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = fade * (front ? 0.95 : 0.4);
+      ctx.strokeStyle = bg2; ctx.lineWidth = Math.max(1.5, n.pr * 0.55);
+      ctx.beginPath(); ctx.moveTo(n.px, n.py); ctx.lineTo(tip3[0], tip3[1]); ctx.stroke();
+      ctx.globalAlpha = fade;
+      const scanned = t && this.scanLat !== undefined && Math.abs(n.cur.lat - this.scanLat) < 0.09;
+      const overdue = n.nd && n.nd.d < 0;
+      if (overdue && t) {
+        const k = (t * 0.0012 + (hashStr(n.c.id) % 100) / 100) % 1;
+        ctx.strokeStyle = col; ctx.globalAlpha = fade * (1 - k) * 0.8; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(n.px, n.py, n.pr + k * 18, 0, 6.283); ctx.stroke(); ctx.globalAlpha = fade;
+      }
+      const r = n.pr * (hov ? 1.3 : 1) * (scanned ? 1.15 : 1);
+      ctx.shadowColor = col; ctx.shadowBlur = front ? (hov || scanned ? 26 : 14) : 0;
+      const g = ctx.createRadialGradient(n.px - r * 0.35, n.py - r * 0.35, r * 0.1, n.px, n.py, r);
+      g.addColorStop(0, '#fff'); g.addColorStop(0.35, col); g.addColorStop(1, col);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(n.px, n.py, r, 0, 6.283); ctx.fill();
+      ctx.shadowBlur = 0;
+      if (hov) { ctx.strokeStyle = text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(n.px, n.py, r + 5, 0, 6.283); ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    stageLbl.filter((L) => L.p[2] > 0).forEach(drawStage);
+
+    // labels for the most urgent front-facing cases (plus whatever you're pointing at)
+    const boxes = stageLbl.filter((L) => L.p[2] > -0.45).map((L) => ({ x0: L.p[0] - 50, x1: L.p[0] + 50, y0: L.p[1] - 16, y1: L.p[1] + 16 })).concat(bandBoxes);
+    const want = order.filter((n) => this.hover === n || this.focusId === n.c.id || (n.label && n.pz > -0.08)).reverse();
+    const fNo = '700 11.5px ui-monospace, Menlo, Consolas, monospace', fNm = '500 11px -apple-system, "Segoe UI", Inter, sans-serif';
+    for (const n of want) {
+      const hov = this.hover === n || this.focusId === n.c.id;
+      const no = leadNo(n.c), nm0 = caseName(n.c), nm = nm0.length > 18 ? nm0.slice(0, 17) + '…' : nm0;
+      ctx.font = fNo; const wNo = no ? ctx.measureText(no).width : 0;
+      ctx.font = fNm; const wNm = nm ? ctx.measureText(nm).width : 0;
+      const gap = no && nm ? 7 : 0, tw = wNo + gap + wNm;
+      const pref = n.px >= origin[0] ? 1 : -1, ax = n.tx ?? n.px, ay = n.ty ?? n.py;
+      let placed = null, side = pref;
+      for (const [sd, dy] of [[pref, 0], [pref, -22], [pref, 22], [-pref, 0], [-pref, -22], [-pref, 22], [pref, -44], [pref, 44], [-pref, 44]]) {
+        side = sd;
+        const lx = ax + side * 12, y = ay + dy;
+        const bx = side > 0 ? lx - 4 : lx - tw - 4;
+        const box = { x0: bx, x1: bx + tw + 8, y0: y - 10, y1: y + 10 };
+        if (box.x0 < 2 || box.x1 > W - 2) continue;
+        if (!boxes.some((b) => box.x1 > b.x0 && box.x0 < b.x1 && box.y1 > b.y0 && box.y0 < b.y1)) { placed = { box, lx, y, bx }; break; }
+      }
+      if (!placed) continue;
+      boxes.push(placed.box);
+      const { lx, y, bx } = placed, col = PC[n.c.priority] || acc;
+      ctx.globalAlpha = hov ? 1 : n.pz > 0 ? 1 : 0.6;
+      ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.globalAlpha *= 0.7;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(lx - side * 4, y); ctx.stroke();
+      ctx.globalAlpha = hov ? 1 : n.pz > 0 ? 1 : 0.6;
+      ctx.fillStyle = light ? 'rgba(255,255,255,.92)' : 'rgba(8,11,20,.84)';
+      ctx.fillRect(bx, y - 9, tw + 8, 18);
+      ctx.fillStyle = col; ctx.fillRect(side > 0 ? bx : bx + tw + 6, y - 9, 2, 18);
+      const x0 = side > 0 ? lx : lx - tw;
+      ctx.textAlign = 'left';
+      if (no) { ctx.font = fNo; ctx.fillStyle = text; ctx.fillText(no, x0, y + 4); }
+      if (nm) { ctx.font = fNm; ctx.fillStyle = muted; ctx.fillText(nm, x0 + wNo + gap, y + 4); }
+      ctx.globalAlpha = 1;
+    }
+    ctx.textAlign = 'left';
+  },
+};

@@ -649,3 +649,15 @@ input[type="date"].input { color-scheme: dark; }
 .case-hero .hero-id .title-input:focus { color: var(--text); }
 :root.light .hero-no { text-shadow: none; }
 .search-results { background: color-mix(in srgb, var(--bg) 94%, var(--accent)) !important; backdrop-filter: blur(14px); box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+
+/* ---- 3D case sphere ---- */
+.radar-card .card-head { display: flex; align-items: center; gap: 12px; }
+.seg.sm button { padding: 3px 10px; font-size: 11.5px; font-family: var(--mono); letter-spacing: .06em; }
+.radar-wrap canvas { touch-action: none; }
+.sph-ctl { position: absolute; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 2; }
+.sph-ctl button { width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 70%, transparent);
+  color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; backdrop-filter: blur(6px); transition: color .15s, border-color .15s, box-shadow .15s; }
+.sph-ctl button:hover { color: var(--text); border-color: var(--accent); }
+.sph-ctl button.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 35%, transparent); }
+.radar-tip { pointer-events: none; z-index: 3; }
+.radar-card .card-head h3 { white-space: nowrap; }

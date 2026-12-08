@@ -75,6 +75,7 @@ const caseTitle = (c) => c.title || c.localCaseNo || c.agencyCaseNo || 'Untitled
 const leadNo = (c) => (S.settings && S.settings.leadNumber === 'agency' ? (c.agencyCaseNo || c.localCaseNo) : (c.localCaseNo || c.agencyCaseNo)) || '';
 const caseName = (c) => c.title || c.offense || (leadNo(c) ? '' : 'Untitled case');
 const caseText = (c) => [leadNo(c), caseName(c)].filter(Boolean).join(' · ');
+const radarMode = () => (localStorage.getItem('radarMode') === 'flat' ? 'flat' : 'sphere');
 function caseLabel(c, cls = '') {
   const n = leadNo(c), t = caseName(c);
   return `<span class="clabel ${cls}">${n ? `<span class="cno">${esc(n)}</span>` : ''}${t ? `<span class="cname">${esc(t)}</span>` : ''}</span>`;
@@ -245,14 +246,14 @@ function render() {
   try { sel = fk ? [ae.selectionStart, ae.selectionEnd] : null; } catch { sel = null; }
   const typed = fk && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae.type !== 'checkbox' ? ae.value : null;
 
-  Radar.stop();
+  Radar.stop(); Sphere.stop();
   renderNav();
   const r = S.route;
   const views = { dashboard: viewDashboard, board: viewBoard, cases: viewCases, archive: viewArchive, settings: viewSettings, case: viewCase, archived: viewCase };
   $('#page').innerHTML = (views[r.name] || viewDashboard)() + datalists();
   if (r.name === 'board') wireBoard();
   if ((r.name === 'dashboard' || !views[r.name]) && $('#radar')) {
-    Radar.mount($('#radar'), S.cases);
+    (radarMode() === 'sphere' ? Sphere : Radar).mount($('#radar'), S.cases);
     if (S._lastView !== 'dashboard') countUp($('#page'));
   }
   S._lastView = r.name;
@@ -322,7 +323,7 @@ function viewDashboard() {
   return `
   <div class="page-head">
     <div><div class="hud-label">Situation report · ${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
-      <h1>${greet}${name}</h1><div class="sub">${overdueCases + overdueTasks ? `<span style="color:var(--bad)">${overdueCases + overdueTasks} thing${overdueCases + overdueTasks > 1 ? 's' : ''} overdue.</span> ` : 'Nothing overdue. '}Closest to the centre of the radar = do it first.</div></div>
+      <h1>${greet}${name}</h1><div class="sub">${overdueCases + overdueTasks ? `<span style="color:var(--bad)">${overdueCases + overdueTasks} thing${overdueCases + overdueTasks > 1 ? 's' : ''} overdue.</span> ` : 'Nothing overdue. '}${radarMode() === 'sphere' ? 'Highest on the globe = do it first.' : 'Closest to the centre of the radar = do it first.'}</div></div>
     <div class="actions"><a class="btn" href="#/board">${icon('board')}Board</a><button class="btn primary" data-action="new-case">${icon('plus')}New Case</button></div>
   </div>
   <div class="stats">
@@ -334,8 +335,10 @@ function viewDashboard() {
   </div>
   <div class="dash2">
     <div class="card hud radar-card">
-      <div class="card-head"><h3>Case Radar</h3><span class="hint">centre = most urgent · slice = stage · colour = priority · size = devices</span></div>
-      <div class="radar-wrap" id="radar"><canvas></canvas><div class="radar-tip"></div></div>
+      <div class="card-head"><h3>Case ${radarMode() === 'sphere' ? 'Sphere' : 'Radar'}</h3><span class="hint">${radarMode() === 'sphere' ? 'higher = due sooner · red cap = overdue · wedge = stage · beam = priority · drag to spin' : 'centre = most urgent · slice = stage · colour = priority · size = devices'}</span>
+        <div class="seg sm" style="margin-left:auto"><button class="${radarMode() === 'sphere' ? 'on' : ''}" data-action="radar-mode" data-val="sphere">3D</button><button class="${radarMode() === 'flat' ? 'on' : ''}" data-action="radar-mode" data-val="flat">Flat</button></div></div>
+      <div class="radar-wrap" id="radar"><canvas></canvas><div class="radar-tip"></div>
+        ${radarMode() === 'sphere' ? `<div class="sph-ctl"><button data-sph="spin" title="Auto-rotate">⟳</button><button data-sph="in" title="Zoom in">+</button><button data-sph="out" title="Zoom out">−</button><button data-sph="reset" title="Reset view">⌂</button></div>` : ''}</div>
       <div class="radar-legend">${S.meta.priorities.map((p) => `<span><i style="background:var(--p-${p.key});box-shadow:0 0 8px var(--p-${p.key})"></i>${esc(p.label)}</span>`).join('')}
         <span><i class="pulse-dot"></i>Overdue</span><span><i class="link-dot"></i>Same agency / agent</span></div>
     </div>
@@ -361,7 +364,7 @@ function viewDashboard() {
 function nextActionCard(x) {
   if (!x) return `<div class="card hud next-card"><div class="hud-label">Next action</div><div class="na-text">All tasks complete ✨</div><div class="muted">Add tasks to a case and the most urgent one appears here.</div></div>`;
   const { t, c, d } = x;
-  return `<div class="card hud next-card" style="--hc:${heat(d)}">
+  return `<div class="card hud next-card" data-case-id="${c.id}" style="--hc:${heat(d)}">
     <div class="row"><div class="hud-label">Next action</div><span class="grow"></span><span class="na-due" style="color:${heat(d)}">${t.flag ? '⚑ ' : ''}${dueText(d)}</span></div>
     <div class="na-text">${esc(t.text)}</div>
     <div class="na-case" data-action="open-case" data-id="${c.id}">${sigil(c, 30)}<div><b>${caseLabel(c)}</b><div class="muted" style="font-size:12px">${caseSub(c)}</div></div>${prioPill(c.priority)}</div>
@@ -377,7 +380,7 @@ function nextActionCard(x) {
 function missionQueue(list) {
   const lim = S.showAllTasks ? list.length : 9;
   return `<div class="card-head"><h3>Mission Queue</h3><span class="hint">in order · overdue → flagged → soonest</span></div>
-    ${list.length ? list.slice(0, lim).map(({ t, c, d }, i) => `<div class="mq-row" style="--hc:${heat(d)}">
+    ${list.length ? list.slice(0, lim).map(({ t, c, d }, i) => `<div class="mq-row" data-case-id="${c.id}" style="--hc:${heat(d)}">
       <span class="mq-n">${i + 2}</span>
       <input type="checkbox" class="check" data-action="toggle-task" data-case="${c.id}" data-task="${t.id}" title="Mark done">
       <div class="mq-txt"><div>${t.flag ? '<span class="flag">⚑</span> ' : ''}${esc(t.text)}</div>
@@ -962,6 +965,7 @@ async function handleAction(el, e) {
       toast(r.copied ? 'Data copied — now using the new folder' : 'Now using the new folder');
       return render();
     }
+    case 'radar-mode': localStorage.setItem('radarMode', el.dataset.val); return render();
     case 'lead-number': S.settings.leadNumber = el.dataset.val; S.settings = await api('PUT', 'settings', { leadNumber: el.dataset.val }); toast(el.dataset.val === 'agency' ? 'Leading with agency case #' : 'Leading with local case #'); return render();
     case 'motion': localStorage.setItem('motion', el.dataset.val); document.documentElement.classList.toggle('no-motion', el.dataset.val === 'off'); toast(el.dataset.val === 'off' ? 'Animations off' : 'Animations on'); return render();
     case 'toggle-all-tasks': S.showAllTasks = !S.showAllTasks; return render();
@@ -1054,6 +1058,12 @@ async function handleAction(el, e) {
   }
 }
 
+document.addEventListener('mouseover', (e) => {
+  if (!Sphere.raf && !Sphere.ctx) return;
+  if (e.target.closest('#radar')) return;
+  const el = e.target.closest('.dash-col [data-id], .dash-col [data-case], .dash-col [data-case-id], .runway [data-id]');
+  Sphere.focus(el ? (el.dataset.id || el.dataset.case || el.dataset.caseId) : null);
+});
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
