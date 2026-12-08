@@ -2,8 +2,8 @@
 
 A local case management app for digital forensics examiners. It shows what you're working on, what's coming up, and what to do next, and keeps a separate, append-only log for every case.
 
-- **Runs only on your machine.** It starts a small web server bound to `127.0.0.1` and opens in your browser. Nothing can reach it over the network, and it makes no outside connections (no CDNs, no analytics).
-- **No installs beyond Python 3.** It uses only the Python standard library.
+- **A real Windows app.** Install it with a normal setup wizard and launch it from the Start menu. It opens in its own window. You can also run it from source in a browser on any OS.
+- **Runs only on your machine.** The app's data service listens only on `127.0.0.1`, so nothing can reach it over the network, and it makes no outside connections (no CDNs, no analytics).
 - **Plain files on disk.** Every case is its own folder, so your data is easy to read, back up and keep.
 
 ## Windows app (recommended)
