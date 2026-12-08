@@ -18,10 +18,12 @@ const S = {
   modal: null,
 };
 
+// The desktop app passes a per-launch token in the URL; every API call must carry it.
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
 async function api(method, url, body) {
   const r = await fetch('/api/' + url, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-CaseTracker': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-CaseTracker': '1', 'X-CaseTracker-Token': TOKEN },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const ct = r.headers.get('content-type') || '';
@@ -534,8 +536,11 @@ function viewSettings() {
       <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
     </div>
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts</div>
-      <div class="muted">Data folder: <span class="mono" style="color:var(--text)">${esc(S.meta.dataDir)}</span></div>
-      <div class="muted" style="margin-top:8px">Back this folder up (or point it at an encrypted volume with the <span class="mono">CASETRACKER_DATA</span> environment variable).</div>
+      <div class="row wrap" style="gap:10px"><span class="muted">Data folder:</span><span class="mono" style="color:var(--text)">${esc(S.meta.dataDir)}</span>
+        <button class="btn sm" data-action="open-data-folder">${icon('folder')}Open</button>
+        ${S.meta.desktop ? `<button class="btn sm" data-action="change-data-folder">Change…</button>` : ''}</div>
+      <div class="muted" style="margin-top:8px">Back this folder up. ${S.meta.desktop ? 'You can move it to an encrypted drive or a backed-up network share with <b>Change…</b>.' : 'To keep it somewhere else, set the <span class="mono">CASETRACKER_DATA</span> environment variable.'}
+        Avoid cloud-synced folders (OneDrive, Dropbox) for case data unless your agency approves it.</div>
       <div class="row wrap" style="margin-top:12px;gap:16px"><span><span class="kbd">N</span> New case</span><span><span class="kbd">/</span> Search</span><span><span class="kbd">Esc</span> Close dialog</span><span><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> Save log entry</span></div>
     </div>`;
 }
@@ -900,6 +905,17 @@ async function handleAction(el, e) {
       return;
     }
     case 'open-data-folder': return api('POST', 'open-data-folder').catch((x) => toast(x.message, true));
+    case 'change-data-folder': {
+      if (!window.pywebview || !window.pywebview.api) return toast('Only available in the desktop app', true);
+      const path = await window.pywebview.api.pick_folder();
+      if (!path) return;
+      if (!(await confirmModal('Move data folder?', `Use <span class="mono">${esc(path)}</span> for case data?<br><br>If that folder is empty, your current cases are <b>copied</b> there. If it already has Case Tracker data, the app switches to that data. Nothing is deleted from the old location.`, 'Use this folder'))) return;
+      const r = await api('POST', 'data-folder', { path });
+      S.meta.dataDir = r.dataDir;
+      await refreshLists();
+      toast(r.copied ? 'Data copied — now using the new folder' : 'Now using the new folder');
+      return render();
+    }
     case 'toggle-all-tasks': S.showAllTasks = !S.showAllTasks; return render();
     case 'toggle-done': S.showDone = !S.showDone; return render();
     case 'board-prio': S.board.prio = el.dataset.val; return render();
@@ -945,7 +961,7 @@ async function handleAction(el, e) {
     case 'toggle-pin': return saveCase(c.id, { pinned: !c.pinned });
     case 'toggle-hold': return saveCase(c.id, c.onHold ? { onHold: false } : { onHold: true });
     case 'open-folder': return api('POST', `cases/${c.id}/open-folder`).catch((x) => toast(x.message, true));
-    case 'summary': return window.open(`/api/cases/${c.id}/summary`, '_blank');
+    case 'summary': return api('POST', `cases/${c.id}/open-summary`).then(() => toast('Summary opened in your browser — print or save as PDF from there')).catch((x) => toast(x.message, true));
     case 'add-device': return deviceModal(null);
     case 'edit-device': return deviceModal(el.dataset.dev);
     case 'delete-device': {
@@ -1117,7 +1133,7 @@ $('#globalSearch').addEventListener('blur', () => setTimeout(() => { $('#searchR
     [S.meta, S.settings] = await Promise.all([api('GET', 'meta'), api('GET', 'settings')]);
     await refreshLists();
   } catch (e) {
-    $('#page').innerHTML = `<div class="card empty"><div class="big">⚠️</div>Can't reach the Case Tracker server. Is the terminal window still open?<br><span class="mono">${esc(e.message)}</span></div>`;
+    $('#page').innerHTML = `<div class="card empty"><div class="big">⚠️</div>Can't reach the Case Tracker server. If you started it from a script, make sure that window is still open.<br><span class="mono">${esc(e.message)}</span></div>`;
     return;
   }
   $('#versionLabel').textContent = `v${S.meta.version} · local only`;

@@ -1,3 +1,7 @@
 # Case data stays on your machine — never commit it.
 data/
 __pycache__/
+build/
+dist/
+dist-installer/
+packaging/version_info.txt

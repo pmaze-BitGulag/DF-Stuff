@@ -31,15 +31,30 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent
-STATIC = APP_DIR / "static"
-DATA = Path(os.environ.get("CASETRACKER_DATA", APP_DIR / "data")).resolve()
-ACTIVE = DATA / "active"
-ARCHIVE = DATA / "archive"
-TRASH = DATA / "trash"
-SETTINGS_FILE = DATA / "settings.json"
+# When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
+STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"
 HOST = "127.0.0.1"
+
+# Set by the desktop launcher: a per-launch secret every API call must carry (so other
+# programs/users on the same PC can't read case data from the localhost port), and the
+# config file that remembers where the data folder lives.
+API_TOKEN = None
+CONFIG_FILE = None
+
+
+def set_data_dir(path):
+    """Point the app at a data folder (can be changed while running)."""
+    global DATA, ACTIVE, ARCHIVE, TRASH, SETTINGS_FILE
+    DATA = Path(path).expanduser().resolve()
+    ACTIVE = DATA / "active"
+    ARCHIVE = DATA / "archive"
+    TRASH = DATA / "trash"
+    SETTINGS_FILE = DATA / "settings.json"
+
+
+set_data_dir(os.environ.get("CASETRACKER_DATA", APP_DIR / "data"))
 DEFAULT_PORT = int(os.environ.get("CASETRACKER_PORT", "8765"))
 
 LOCK = threading.RLock()
@@ -397,6 +412,44 @@ thead td{{font-weight:600;background:#f1f4f8}} tr.sub td{{color:#4a5568;font-sty
 </body></html>"""
 
 
+def has_case_data(d: Path):
+    return any((d / sub).is_dir() and any((d / sub).iterdir()) for sub in ("active", "archive", "trash"))
+
+
+def change_data_folder(path):
+    """Move the app to a new data folder. Existing data is copied (never deleted) when the new folder is empty."""
+    if CONFIG_FILE is None:
+        raise ApiError(409, "Set the CASETRACKER_DATA environment variable to change the data folder in this mode.")
+    new = Path(path).expanduser()
+    if not path or not new.is_absolute():
+        raise ApiError(400, "Pick a folder.")
+    new = new.resolve()
+    old = DATA
+    if new == old:
+        return {"dataDir": str(old), "copied": False}
+    if old in new.parents:
+        raise ApiError(400, "The new folder can't be inside the current data folder.")
+    new.mkdir(parents=True, exist_ok=True)
+    probe = new / ".write_test"
+    try:
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError:
+        raise ApiError(400, "Can't write to that folder.")
+    copied = False
+    if has_case_data(new) or (new / "settings.json").exists():
+        pass  # adopt the existing data there (e.g. pointing back at an old location or a restored backup)
+    elif old.exists():
+        shutil.copytree(old, new, dirs_exist_ok=True)
+        copied = True
+    set_data_dir(new)
+    ensure_dirs()
+    cfg = read_json(CONFIG_FILE, {}) or {}
+    cfg["dataDir"] = str(new)
+    write_json(CONFIG_FILE, cfg)
+    return {"dataDir": str(new), "copied": copied, "oldDir": str(old)}
+
+
 # ----------------------------------------------------------------------------- HTTP
 class ApiError(Exception):
     def __init__(self, status, msg):
@@ -450,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path.startswith("/api/"):
+                if API_TOKEN and not secrets.compare_digest(self.headers.get("X-CaseTracker-Token") or "", API_TOKEN):
+                    raise ApiError(401, "Not authorized")
                 # Mutating calls must carry a custom header: blocks cross-site form/fetch CSRF.
                 if method != "GET" and self.headers.get("X-CaseTracker") != "1":
                     raise ApiError(403, "Missing app header")
@@ -495,7 +550,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["meta"] and method == "GET":
             return self._send(200, {"app": APP_NAME, "version": VERSION, "stages": STAGES, "priorities": PRIORITIES,
                                     "deviceStatuses": DEVICE_STATUSES, "legalTypes": LEGAL_TYPES,
-                                    "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "dataDir": str(DATA)})
+                                    "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "dataDir": str(DATA),
+                                    "desktop": CONFIG_FILE is not None})
         if p == ["settings"]:
             if method == "GET":
                 return self._send(200, load_settings())
@@ -527,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
             out = list_cases(ARCHIVE)
             out.sort(key=lambda c: c.get("archivedAt") or "", reverse=True)
             return self._send(200, out)
+        if p == ["data-folder"] and method == "POST":
+            return self._send(200, change_data_folder(body.get("path") or ""))
         if p == ["open-data-folder"] and method == "POST":
             open_in_file_manager(DATA)
             return self._send(200, {"ok": True})
@@ -579,6 +637,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, render_summary(read_json(d / "case.json"), read_log(d)),
                                   "text/html; charset=utf-8")
 
+            if action == "open-summary" and method == "POST":
+                # Write a fresh summary into the case folder and open it in the default browser (for printing/PDF).
+                out = d / "case_summary.html"
+                if where == "active" or not out.exists():
+                    out.write_text(render_summary(read_json(d / "case.json"), read_log(d)), encoding="utf-8")
+                open_in_file_manager(out)
+                return self._send(200, {"ok": True, "path": str(out)})
+
             if action == "open-folder" and method == "POST":
                 (d / "files").mkdir(exist_ok=True)
                 open_in_file_manager(d)
@@ -626,17 +692,19 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError(404, "Unknown endpoint")
 
 
-def main():
+def start_server(port=DEFAULT_PORT):
+    """Bind the HTTP server (trying a few ports). Returns (server, port) or (None, None)."""
     ensure_dirs()
-    port = DEFAULT_PORT
-    server = None
     for attempt in range(20):
         try:
-            server = ThreadingHTTPServer((HOST, port + attempt), Handler)
-            port = port + attempt
-            break
+            return ThreadingHTTPServer((HOST, port + attempt), Handler), port + attempt
         except OSError:
             continue
+    return None, None
+
+
+def main():
+    server, port = start_server()
     if not server:
         print("Could not find a free port. Set CASETRACKER_PORT to choose one.")
         sys.exit(1)

@@ -6,17 +6,36 @@ A local case management app for digital forensics examiners. It shows what you'r
 - **No installs beyond Python 3.** It uses only the Python standard library.
 - **Plain files on disk.** Every case is its own folder, so your data is easy to read, back up and keep.
 
-## Starting it
+## Windows app (recommended)
+
+1. Download **`DFCaseTracker-Setup-x.y.z.exe`**, either from the repo's **Releases** page or from the latest run of **Actions → "CaseTracker - Windows installer"** (under *Artifacts*).
+2. Run it. If you see "Windows protected your PC", click **More info → Run anyway**. That warning appears because the installer isn't code-signed yet.
+3. It installs just for you by default, so no admin rights are needed. You can choose "all users" instead. It adds a Start-menu shortcut and, if you want one, a desktop icon.
+
+The app opens in its own window, not a browser tab. It uses Microsoft's WebView2, which is built into Windows 10 and 11.
+
+- **Case data:** `%LOCALAPPDATA%\DF Case Tracker\data`. You can move it from **Settings → Change…**, for example to a BitLocker drive or a backed-up share. Uninstalling the app never deletes your data.
+- **Log file for troubleshooting:** `%LOCALAPPDATA%\DF Case Tracker\app.log`
+- Only one copy runs at a time. The local data service is locked to the app window with a random token for each launch, so other programs or users on the PC can't read your cases from it.
+
+### Building the installer yourself
+GitHub Actions builds it automatically (`.github/workflows/casetracker-windows.yml`): PyInstaller → self-test → Inno Setup installer → silent-install test → uninstall test. Pushing a tag like `casetracker-v1.1.0` also publishes a Release. To build by hand on a Windows PC:
+```
+pip install -r packaging/requirements-desktop.txt
+python packaging/write_version_info.py
+pyinstaller --noconfirm packaging/DFCaseTracker.spec
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 packaging\installer.iss
+```
+
+## Running from source (any OS, browser mode)
 
 | OS | How |
 |---|---|
-| **Windows** | Double-click `Start CaseTracker (Windows).bat` |
-| **Mac** | Double-click `Start CaseTracker (Mac).command`. The first time, right-click it and choose **Open** to get past Gatekeeper. |
+| Windows | Double-click `Start CaseTracker (Windows).bat` |
+| Mac | Double-click `Start CaseTracker (Mac).command` (the first time: right-click → Open) |
 | Any | `python3 casetracker.py` |
 
-A terminal window opens and your browser goes to `http://127.0.0.1:8765`. Keep that window open while you work, and close it (or press Ctrl+C) to quit.
-
-You need **Python 3.8 or newer**. Macs with the Xcode command line tools already have it. On Windows, install it from python.org and tick "Add python.exe to PATH".
+This needs Python 3.8+. It opens at `http://127.0.0.1:8765` in your browser, and data goes in `data/` next to the script.
 
 ## What's in it
 
