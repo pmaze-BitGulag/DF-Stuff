@@ -210,12 +210,37 @@ def selftest() -> int:
         c = call("POST", "cases", {"title": "Selftest", "localCaseNo": "ST-1",
                                    "devices": [{"id": "d1", "item": "1", "type": "Phone", "stage": "intake"}]})
         assert c["stage"] == "intake"
-        r = call("PUT", f"cases/{c['id']}", {"devices": [{"id": "d1", "item": "1", "type": "Phone", "stage": "processing",
-                 "milestones": [{"id": "m1", "stage": "acquisition", "tool": "GrayKey", "at": "2026-01-01T10:00"}]}]})
+        # 1.6: an image chain (DD base -> E01 working copy), several hashes, versioned tools
+        tool = {"name": "FTK Imager", "maker": "Exterro", "version": "4.7.1", "kind": "software"}
+        img1 = {"id": "i1", "n": 1, "source": "device", "method": "Physical", "format": "Raw / DD", "tool": tool, "writeBlocker": None,
+                "hashes": [{"algo": "MD5", "value": "0" * 32}, {"algo": "SHA-1", "value": "1" * 40}], "verified": True,
+                "file": "", "size": 64, "sizeUnit": "GB", "at": "2026-01-01T10:00", "note": ""}
+        work = dict(img1, id="i2", n=2, source="i1", format="E01", hashes=[{"algo": "SHA-256", "value": "2" * 64}])
+        dev = {"id": "d1", "item": "1", "type": "Phone", "stage": "processing", "images": [img1, work],
+               "milestones": [{"id": "m1", "stage": "acquisition", "images": ["i1", "i2"], "at": "2026-01-01T10:00"}]}
+        r = call("PUT", f"cases/{c['id']}", {"devices": [dev], "suspects": ["Doe, John"], "jurisdiction": "Test County"})
         assert r["case"]["stage"] == "processing", r
+        # correct the base image after the device moved on: logged with old -> new, device stays put
+        dev["images"][0] = dict(img1, hashes=img1["hashes"] + [{"algo": "SHA-256", "value": "3" * 64}])
+        r = call("PUT", f"cases/{c['id']}", {"devices": [dev]})
+        assert r["case"]["devices"][0]["stage"] == "processing"
         call("POST", f"cases/{c['id']}/log", {"text": "note"})
-        log = call("GET", f"cases/{c['id']}")["log"]
-        assert any("imaged — GrayKey" in l["text"] for l in log), log
+        log = [l["text"] for l in call("GET", f"cases/{c['id']}")["log"]]
+        assert any("imaged — Image 1: FTK Imager 4.7.1 (Exterro)" in t and "Image 2 (from Image 1)" in t for t in log), log
+        assert any("Image 1 corrected – hash added: SHA-256" in t for t in log), log
+        # case reference: Word always; PDF when Edge / Chrome is on the machine
+        rep = call("POST", f"cases/{c['id']}/report", {"format": "docx", "open": False})
+        assert Path(rep["path"]).stat().st_size > 3000 and rep["name"].endswith(".docx"), rep
+        import zipfile
+        with zipfile.ZipFile(rep["path"]) as z:
+            doc = z.read("word/document.xml").decode("utf-8")
+        assert "2222222222" in doc and "Doe, John" in doc and "FTK Imager" in doc, "report content missing"
+        if call("GET", "meta")["pdf"]:
+            pdf = call("POST", f"cases/{c['id']}/report", {"format": "pdf", "open": False})
+            assert not pdf["fellBack"] and Path(pdf["path"]).read_bytes()[:5] == b"%PDF-", pdf
+            print("PDF report OK")
+        st = call("GET", "stats?from=&to=&basis=received")
+        assert st["summary"]["cases"] == 1 and st["summary"]["dataGB"] == 64, st["summary"]
         # backup -> change -> restore brings the old state back, and a tampered zip is refused
         bk = call("POST", "backups")
         assert bk["files"] >= 3 and call("POST", "backups/verify", {"name": bk["name"]})["ok"], bk
@@ -223,7 +248,6 @@ def selftest() -> int:
         rs = call("POST", "backups/restore", {"name": bk["name"]})
         assert call("GET", f"cases/{c['id']}")["case"]["title"] == "Selftest", rs
         assert any(b["preRestore"] for b in call("GET", "backups")["backups"])
-        import zipfile
         bad = tmp / "tampered.zip"
         with zipfile.ZipFile(bk["path"]) as zi, zipfile.ZipFile(bad, "w") as zo:
             for n in zi.namelist():

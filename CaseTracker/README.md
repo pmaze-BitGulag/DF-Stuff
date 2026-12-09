@@ -43,7 +43,35 @@ Work is tracked **per device**. A case is just the folder its devices live in: y
 
 **Intake → Acquisition → Processing → Analysis → Reporting → Return / Release → Released**
 
-Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, *Mark analyzed*, *Data provided*, *Returned / booked*). It asks for the date/time plus the detail that matters for that step: the tool and hash when imaged, the tool when processed, who got the data, and who the device went back to (or that it was booked into property). Then it writes **one plain line to the case log**, e.g. `Item 4 – Mobile Phone – iPhone 14: imaged — GrayKey, Full File System [2026-12-08 14:05]`.
+Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, *Mark analyzed*, *Data provided*, *Returned / booked*). It asks for the date/time plus the detail that matters for that step: the image details when imaged, the tools when processed or analyzed, who got the data, and who the device went back to (or that it was booked into property). Then it writes **one plain line to the case log**, e.g. `Item 4 – Mobile Phone – iPhone 14: imaged — Image 1: GrayKey 3.2.1 (Magnet Forensics), Full File System, ZIP, 128 GB, SHA-256 9f2c…, verified [2026-12-08 14:05]`.
+
+### Images, hashes and corrections (1.6)
+
+- **Every image is its own record:** what it was made from (the device, or an earlier image), the tool or imager with its version, the write blocker, the method, format, file name, size, and **as many hashes as you need**, each with its algorithm (MD5, SHA-1, SHA-256, SHA-512, or any you add). MD5/SHA-1/SHA-256/SHA-512 values are checked for the right length, so a pasted typo is caught.
+- **Image chains.** Example: a Passware raw DD kept as the base image, then an FTK Imager E01 working copy made *from the DD*. The device panel shows the chain, with the working copy indented under its base.
+- **Fix things later without moving the device.** Click any image to correct it, or the ✎ next to any history entry to fix its date, tools or note. You can also remove an entry made by mistake. The device stays in its current stage, and the case log records the correction with the **old and new values**.
+- **How access was gained.** Locked phones and encrypted media get an *Access* field (passcode provided, brute-forced, recovery key located, BFU only, not gained…) plus a detail line. The list is editable in Settings.
+
+### Case reference (PDF / Word)
+
+**Case reference** on the case page builds a clean, device-by-device record to keep beside you while you write the report. It's saved in the case folder and opened for you. It includes:
+
+- case info, suspects and jurisdiction
+- a device summary
+- every tool used, with version and maker
+- for each device: its details, how access was gained, every image (source, tool, write blocker, format, size, file, hashes, verified) and its exam history
+
+Choose **PDF** or **Word (.docx)**. Tick boxes decide whether your working notes (on by default) and the case log are included. PDF uses Microsoft Edge, which Windows already has. If it can't be found, a printable page opens instead.
+
+### Stats
+
+The **Stats** page counts cases received (or closed) in a date range, with quick picks for this or last month and this or last year. It shows:
+
+- cases, devices examined vs. held, and locked / encrypted devices
+- the total data volume imaged (base images only, so a working copy isn't counted twice)
+- breakdowns by device type, offense, jurisdiction and how access was gained
+
+**Export spreadsheet (CSV)** writes one row per device, plus the summary, to `data/exports/` and opens it in Excel.
 
 - **Dashboard**
   - **Next action** and **Up Next**: every device you're working, each with its next step and a ✓ button, ordered overdue → ⚡ on bench → soonest due.
@@ -55,13 +83,18 @@ Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, 
 - **Case page**
   - A compact header shows the case #, its status (*Not started → In progress → Complete*, worked out from the devices) and a **stage strip** showing how many devices are in each stage. Click a stage to filter the list.
   - **Devices** (the main tab): one row per device with its stage, next step, due date, priority and a ✓ button. Click a row for the device's **history** (every milestone with date and time), optional **notes & to-dos** (e.g. "get passcode from detective"), its own priority and due date, and its details. Every device has an **Encryption** field (not encrypted, encrypted with or without the key, partially encrypted) plus the encryption type or software (BitLocker, VeraCrypt, FileVault…; the suggestion list is editable in Settings). Encrypted devices show a 🔒. Phone-style lock states (BFU/AFU) only appear for phones and tablets. Devices you hold but aren't examining can be marked **Not requested for exam**: they stay listed but stay off your queues until you request them. *Save & add another* makes logging a stack of items quick.
-  - **Case details:** local case #, outside agency and case #, lab request #, case agent, offense, tags, legal authority type and warrant #, tools (rolled up from the devices), and working notes.
+  - **Case details:** local case #, outside agency and case #, lab request #, case agent, offense (from your list), jurisdiction, suspect(s), tags, legal authority type and warrant #, tools (rolled up from the devices, with versions), and working notes.
   - **Working notes vs. the case log.** These are kept deliberately separate and look different in the app:
     - **Working notes** (dashed amber card, labelled *Scratchpad · not in the case log*): your scratchpad. You can edit or erase them at any time, they aren't timestamped, and they aren't part of the record. *Add to log…* copies the selected text (or all of it) into a permanent log entry after you confirm.
     - **Case log** (labelled *Permanent*): It holds milestones, devices added or removed, detail edits, hold and archive, plus your own entries. Day-to-day clicks (bench, priority, to-dos) aren't logged.
   - **On Hold** toggle with a reason (waiting on a warrant, passcode, the DA…).
+- **Settings**
+  - **This installation:** your name, ID / badge # and unit. These are stamped on every log entry and printed on case references. The first launch asks for them.
+  - **Lab inventory:** software, write blockers and hardware imagers, each with a **name, version / firmware and manufacturer / author**. These feed the pick lists. Each record keeps a copy of the tool exactly as it was that day, so updating a version later never changes an old case. **Retire** takes a tool off the pick lists without touching the records that used it. A tool typed in as *Other* while you work can be added to the inventory at the same time.
+  - **Pick lists** you can edit: hash algorithms, acquisition methods, image formats, access methods, offense categories, jurisdictions, device types, encryption types and agencies.
+  - Everything in Settings saves as you go.
 - **Close & archive.** The whole case folder moves to `data/archive/`, and a printable `case_summary.html` is written inside it. Archived cases are read-only and searchable, and you can reopen them.
-- **Global search** (press `/`) covers active and archived cases: case numbers, agents, serials/IMEIs, hashes, tools, tags and to-dos.
+- **Global search** (press `/`) covers active and archived cases: case numbers, agents, suspects, jurisdiction, serials/IMEIs, image hashes and file names, tools, tags and to-dos.
 - **Backups, built in.** See [Backups](#backups) below.
 - **Saves are confirmed.** If a save fails (a disk error, the data folder going missing), you get a *Not saved* message and the dialog stays open with what you typed. A success message only appears after the record is actually written.
 - Dark theme. Keyboard shortcuts: `N` new case, `/` search, `Esc` close a dialog, `Ctrl+Enter` save a log entry.
@@ -71,8 +104,9 @@ Finishing a stage is one button (*Start work*, *Mark imaged*, *Mark processed*, 
 ```
 data/
   settings.json
-  active/<case-id>/        case.json, log.jsonl, files/   (drop reports/screenshots in files/)
+  active/<case-id>/        case.json, log.jsonl, files/, Case reference - <case #> - <date>.pdf/.docx
   archive/<closed-date>_<case-no>__<case-id>/   same, plus case_summary.html
+  exports/                 Stats spreadsheets (CSV)
   trash/                   "deleted" cases end up here; nothing is hard-deleted
   backups/                 daily checksummed zip backups (the location can be changed)
 ```
@@ -100,6 +134,16 @@ To keep the data somewhere else, such as an encrypted volume or a network share 
   4. The backup is put in place, and every restored case gets a log entry recording the restore: which backup, when it was made, and where the replaced data went.
 
   If anything goes wrong partway (for example, a file in a case folder is open in another program), the restore is undone and your data is left as it was.
+
+## Upgrading to 1.6
+
+Nothing to do. The first time 1.6 opens a case:
+
+- The old single *Acquisition type* and *Hash* fields, and the tool on each *imaged* entry, become an **Image 1** record. The hash algorithm is worked out from its length.
+- Tool names become tool records.
+- One line in the case log notes the upgrade.
+
+Archived cases are shown in the new layout but their files aren't changed. Your old *Forensic tools* list becomes the software inventory; add versions there when you have a minute. A damaged case file no longer stops the app: it shows in the list as *Can't be read*, with a pointer to restore it from a backup.
 
 ## Upgrading from 1.3 or earlier
 

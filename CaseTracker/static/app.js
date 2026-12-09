@@ -81,6 +81,7 @@ function caseLabel(c, cls = '') {
 }
 /** Secondary line: the other case number, agency and agent. */
 function caseSub(c) {
+  if (c._damaged) return `<span class="bad-t">Can't be read. Restore this case from a backup (Settings → Backups).</span>`;
   const lead = leadNo(c), bits = [];
   if (c.agency || (c.agencyCaseNo && c.agencyCaseNo !== lead)) bits.push(`${esc(c.agency || 'Agency')}${c.agencyCaseNo && c.agencyCaseNo !== lead ? ` <span class="mono">${esc(c.agencyCaseNo)}</span>` : ''}`);
   if (c.localCaseNo && c.localCaseNo !== lead) bits.push(`Local <span class="mono">${esc(c.localCaseNo)}</span>`);
@@ -123,13 +124,23 @@ function devPipe(d) {
   const i = devReleased(d) ? 99 : stageIdx(devStage(d));
   return `<span class="dpipe ${devStCls(d)}">${S.meta.stages.map((st, k) => `<i class="${k < i ? 'done' : k === i ? 'cur' : ''}" title="${esc(st.label)}"></i>`).join('')}</span>`;
 }
-function msText(m) {
+// a tool record is {name, version, maker, kind}; older cases may still hold plain text
+const toolText = (t) => (!t ? '' : typeof t === 'string' ? t : [t.name, t.version].filter(Boolean).join(' ') + (t.maker ? ` (${t.maker})` : ''));
+const hashesText = (hs) => (hs || []).map((h) => `${h.algo ? h.algo + ' ' : ''}${h.value}`).join(' · ');
+function msText(m, d) {
   const x = []; let h;
+  const tools = (m.tools || []).map(toolText).join(', ') || m.tool || '';
   switch (m.stage) {
     case 'intake': h = 'Work started'; break;
-    case 'acquisition': h = 'Imaged'; x.push(m.tool, m.acq, m.hash ? 'hash ' + m.hash : ''); break;
-    case 'processing': h = 'Processed'; x.push(m.tool); break;
-    case 'analysis': h = 'Analyzed'; break;
+    case 'acquisition': {
+      h = 'Imaged';
+      const imgs = d ? (d.images || []).filter((im) => (m.images || []).includes(im.id)) : [];
+      if (imgs.length) x.push(imgs.map((im) => [imgName(im), toolText(im.tool), im.method, im.format].filter(Boolean).join(' · ')).join('; '));
+      else x.push(m.tool, m.acq, m.hash ? 'hash ' + m.hash : '');
+      break;
+    }
+    case 'processing': h = 'Processed'; x.push(tools); break;
+    case 'analysis': h = 'Analyzed'; x.push(tools); break;
     case 'reporting': h = 'Report / data provided' + (m.to ? ' to ' + m.to : ''); break;
     case 'return': h = m.method === 'booked' ? 'Booked into property' + (m.to ? ` (${m.to})` : '') : 'Returned' + (m.to ? ' to ' + m.to : ''); break;
     default: h = 'Moved to ' + stageLabel(m.to);
@@ -149,7 +160,14 @@ function devChip(c, devId, cls = '') {
   const d = findDev(c, devId); if (!d) return '';
   return `<span class="dev-chip ${cls} ${d.bench ? 'bench' : ''}" style="--pc:var(--p-${devPrio(c, d)})">${d.bench ? '<b>⚡</b>' : ''}${esc(devName(d))}${devDesc(d) ? `<span>${esc(devDesc(d))}</span>` : ''}</span>`;
 }
-const allTools = (c) => [...new Set([...(c.tools || []), ...(c.devices || []).flatMap((d) => d.tools || [])])].sort();
+// every tool / write blocker used on a device, as text (images, history entries, and older free-text lists)
+function devToolTexts(d) {
+  const out = [...(d.tools || [])];
+  (d.images || []).forEach((im) => out.push(toolText(im.tool), toolText(im.writeBlocker)));
+  (d.milestones || []).forEach((m) => out.push(...(m.tools || []).map(toolText), m.tool || ''));
+  const seen = new Set();
+  return out.filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+}
 const isArchived = (c) => c && c._where === 'archive';
 
 function sortTasks(tasks) {
@@ -245,6 +263,8 @@ const ICONS = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   alert: '<path d="M12 3 2 20h20zM12 10v4M12 17h.01"/>',
   next: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  stats: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  word: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M8.5 12l1.2 5 1.8-4 1.8 4 1.2-5"/>',
 };
 const icon = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
 function deviceIcon(type) {
@@ -292,7 +312,10 @@ function datalists() {
   const dl = (id, arr) => `<datalist id="${id}">${(arr || []).map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
   const allTags = [...new Set(S.cases.concat(S.archive).flatMap((c) => c.tags || []))];
   const allAgencies = [...new Set([...(st.agencies || []), ...S.cases.concat(S.archive).map((c) => c.agency).filter(Boolean)])];
-  return dl('dl-tools', st.tools) + dl('dl-enc', st.encryptionTypes) + dl('dl-devtypes', st.deviceTypes) + dl('dl-agencies', allAgencies) + dl('dl-tags', allTags);
+  const allJuris = [...new Set([...(st.jurisdictions || []), ...S.cases.concat(S.archive).map((c) => c.jurisdiction).filter(Boolean)])];
+  const invTools = inv().filter((i) => !i.retired).map((i) => toolText(snapTool(i)));
+  return dl('dl-tools', invTools) + dl('dl-enc', st.encryptionTypes) + dl('dl-devtypes', st.deviceTypes) + dl('dl-agencies', allAgencies) + dl('dl-tags', allTags)
+    + dl('dl-juris', allJuris) + dl('dl-methods', st.acqTypes) + dl('dl-formats', st.imageFormats);
 }
 
 // ============================================================================ routing
@@ -314,7 +337,8 @@ async function onRoute() {
       } catch (e) { toast(e.message, true); location.hash = '#/dashboard'; return; }
     }
   } else { S.current = null; S.log = []; }
-  if (S.route.name === 'settings') await loadBackups();
+  if (S.route.name === 'settings') await loadBackups(); else S.inv = null; // inventory draft is rebuilt each visit
+  if (S.route.name === 'stats') await loadStats();
   render();
   $('#main').scrollTop = 0;
 }
@@ -412,7 +436,7 @@ function render() {
   if (S.route.name !== 'dashboard') { Sphere.selId = null; Sphere.dist = Sphere.HOME.dist; Sphere.cxOff = 0; Sphere.target = null; document.body.classList.remove('sph-lock'); }
   renderNav();
   const r = S.route;
-  const views = { dashboard: viewDashboard, board: viewBoard, cases: viewCases, archive: viewArchive, settings: viewSettings, case: viewCase, archived: viewCase };
+  const views = { dashboard: viewDashboard, board: viewBoard, cases: viewCases, archive: viewArchive, stats: viewStats, settings: viewSettings, case: viewCase, archived: viewCase };
   $('#page').innerHTML = (views[r.name] || viewDashboard)() + datalists();
   if (r.name === 'board') wireBoard();
   if ((r.name === 'dashboard' || !views[r.name]) && $('#radar')) {
@@ -435,6 +459,7 @@ function renderNav() {
     ['board', 'board', 'Board'],
     ['cases', 'list', 'All Cases', S.cases.length],
     ['archive', 'archive', 'Archive', S.archive.length],
+    ['stats', 'stats', 'Stats'],
     ['settings', 'settings', 'Settings'],
   ];
   $('#nav').innerHTML = items.map(([k, ic, label, n]) =>
@@ -683,9 +708,9 @@ function prioSeg(action, cur, includeAll = true) {
 // ---------------------------------------------------------------------------- cases list
 function caseMatches(c, q) {
   if (!q) return true;
-  const hay = [c.title, c.localCaseNo, c.agencyCaseNo, c.labRequestNo, c.agency, c.caseAgent, c.offense, c.authorityRef, c.notes, c.disposition,
-    ...(c.tags || []), ...(c.tools || []),
-    ...(c.devices || []).flatMap((d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, d.notes, d.encType, ...(d.tools || []), ...devTasks(d).map((t) => t.text)]),
+  const hay = [c.title, c.localCaseNo, c.agencyCaseNo, c.labRequestNo, c.agency, c.caseAgent, c.offense, c.authorityRef, c.notes, c.disposition, c.jurisdiction,
+    ...(c.suspects || []), ...(c.tags || []), ...(c.tools || []),
+    ...(c.devices || []).flatMap((d) => [devHay(d), d.notes, d.encType]),
     ...(c.tasks || []).map((t) => t.text)].join(' ').toLowerCase();
   return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
 }
@@ -745,20 +770,29 @@ function viewArchive() {
 // ---------------------------------------------------------------------------- settings
 function viewSettings() {
   const st = S.settings;
-  const ta = (key, label, hint) => `<div class="field"><label>${label}</label><textarea class="input" rows="8" data-setting="${key}">${esc((st[key] || []).join('\n'))}</textarea><span class="faint" style="font-size:12px">${hint}</span></div>`;
-  return `<div class="page-head"><div><h1>Settings</h1><div class="sub">Pick lists and defaults. One item per line.</div></div>
-    <div class="actions"><button class="btn primary" data-action="save-settings">${icon('check')}Save settings</button></div></div>
-    <div class="card" style="margin-bottom:18px"><div class="grid2">
-      <div class="field"><label>Examiner name</label><input class="input" data-setting-s="examiner" value="${esc(st.examiner)}" placeholder="Shown on summaries and stamped on log entries"></div>
-      <div class="field"><label>Unit / Agency</label><input class="input" data-setting-s="unit" value="${esc(st.unit)}" placeholder="e.g. Digital Forensics Unit"></div>
-    </div></div>
-    <div class="grid2">
-      <div class="card">${ta('tools', 'Forensic tools', 'Suggested when logging tools on a case or device.')}</div>
-      <div class="card">${ta('deviceTypes', 'Device types', 'Suggested when adding devices.')}</div>
-      <div class="card">${ta('encryptionTypes', 'Encryption types', 'Suggested when a device is marked encrypted (BitLocker, VeraCrypt…). You can always type something else.')}</div>
-      <div class="card">${ta('agencies', 'Outside agencies', 'Agencies you work with often. Ones you type on cases are suggested automatically too.')}</div>
+  if (!S.inv) S.inv = clone(inv());
+  const ta = (key, label, hint, rows = 7) => `<div class="card"><div class="field"><label>${label}</label><textarea class="input" rows="${rows}" data-setting="${key}" data-fk="set-${key}">${esc((st[key] || []).join('\n'))}</textarea><span class="faint" style="font-size:12px">${hint}</span></div></div>`;
+  return `<div class="page-head"><div><h1>Settings</h1><div class="sub">Everything here saves as you go.</div></div></div>
+    <div class="card" style="margin-bottom:18px"><div class="card-head"><h3>This installation</h3><span class="hint">Stamped on every case log entry and printed on case references.</span></div>
+      <div class="grid3">
+        <div class="field"><label>Examiner name</label><input class="input" data-setting-s="examiner" data-fk="set-examiner" value="${esc(st.examiner)}" placeholder="Det. Jane Smith"></div>
+        <div class="field"><label>ID / badge #</label><input class="input" data-setting-s="examinerId" data-fk="set-examinerId" value="${esc(st.examinerId)}" placeholder="e.g. 4471"></div>
+        <div class="field"><label>Unit / agency</label><input class="input" data-setting-s="unit" data-fk="set-unit" value="${esc(st.unit)}" placeholder="e.g. Digital Forensics Unit"></div>
+      </div></div>
+    ${inventoryCard()}
+    <div class="section-title" style="margin:4px 0 10px">Pick lists <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">· one per line · used for new entries; old records keep what they say</span></div>
+    <div class="grid3">
+      ${ta('hashAlgos', 'Hash algorithms', 'MD5, SHA-1 and SHA-256 are checked for the right length. Any other name you add is accepted as typed.')}
+      ${ta('acqTypes', 'Acquisition methods', 'Suggested when recording an image: Full File System, Physical, Logical…')}
+      ${ta('imageFormats', 'Image formats', 'Raw / DD, E01, AFF4…')}
+      ${ta('accessMethods', 'How access was gained', 'Asked for locked phones and encrypted media. Counted on the Stats page.')}
+      ${ta('offenses', 'Offense categories', 'The offense pick list on each case, and how Stats groups cases.')}
+      ${ta('jurisdictions', 'Jurisdictions', 'Suggested on each case. Ones you type on cases are suggested too.')}
+      ${ta('deviceTypes', 'Device types', 'Suggested when adding devices.')}
+      ${ta('encryptionTypes', 'Encryption types', 'Suggested when a device is marked encrypted (BitLocker, VeraCrypt…).')}
+      ${ta('agencies', 'Outside agencies', 'Agencies you work with often.')}
     </div>
-    ${backupCard()}
+    <div style="margin-top:18px">${backupCard()}</div>
     <div class="card" style="margin-top:18px"><div class="section-title">Data & shortcuts · ${esc(S.meta.app)} v${esc(S.meta.version)}${S.meta.desktop ? ' (desktop app)' : ''}</div>
       <div class="row wrap" style="gap:10px"><span class="muted">Data folder:</span><span class="mono" style="color:var(--text)">${esc(S.meta.dataDir)}</span>
         <button class="btn sm" data-action="open-data-folder">${icon('folder')}Open</button>
@@ -773,6 +807,13 @@ function viewSettings() {
         <span class="faint" style="font-size:12px">Radar sweep, background network, glowing effects. Also off automatically if Windows "Animation effects" is off.</span></div>
       <div class="row wrap" style="margin-top:12px;gap:16px"><span><span class="kbd">N</span> New case</span><span><span class="kbd">/</span> Search</span><span><span class="kbd">Esc</span> Close dialog</span><span><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> Save log entry</span></div>
     </div>`;
+}
+// inventory rows save when you leave a box; blank new rows aren't saved until they have a name
+async function saveInventory() {
+  const keep = S.inv.filter((i) => (i.name || '').trim());
+  try { S.settings = await api('PUT', 'settings', { inventory: keep.map((i) => ({ ...i, name: i.name.trim(), version: (i.version || '').trim(), maker: (i.maker || '').trim() })) }); }
+  catch (e) { toast(`Not saved — ${e.message}`, true); return false; }
+  return true;
 }
 
 // ---------------------------------------------------------------------------- case detail
@@ -821,7 +862,7 @@ function viewCase() {
       ${dbox('receivedDate', 'Received')}${dbox('dueDate', 'Due')}${dbox('courtDate', 'Court', 14)}
       <span class="grow"></span>
       <button class="btn sm" data-action="open-folder">${icon('folder')}Case folder</button>
-      <button class="btn sm" data-action="summary">${icon('print')}Summary / print</button>
+      <button class="btn sm" data-action="summary" title="A clean device-by-device record to write your report from (PDF or Word)">${icon('print')}Case reference</button>
       ${ro ? '' : `<button class="btn sm danger ghost" data-action="delete-case" title="Move to trash">${icon('trash')}</button>
       <button class="btn sm primary" data-action="archive-case">${icon('archive')}Close &amp; archive</button>`}
     </div>
@@ -853,7 +894,9 @@ function stageStrip(c) {
 function caseDetails(c, ro) {
   const dis = ro ? 'disabled' : '';
   const f = (key, label, ph = '', list = '') => `<div class="field"><label>${label}</label><input class="input" value="${esc(c[key])}" placeholder="${esc(ph)}" data-field="${key}" data-fk="f-${key}" ${list ? `list="${list}"` : ''} ${dis}></div>`;
-  const devTools = (c.devices || []).flatMap((d) => d.tools || []).filter((t) => !(c.tools || []).includes(t));
+  const devTools = [...new Set((c.devices || []).flatMap(devToolTexts))].filter((t) => !(c.tools || []).includes(t));
+  const offenses = S.settings.offenses || [];
+  const offOpts = (c.offense && !offenses.includes(c.offense) ? [c.offense] : []).concat(offenses);
   return `<div class="case-grid">
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
       <div class="card"><div class="card-head"><h3>Case Information</h3></div>
@@ -861,13 +904,16 @@ function caseDetails(c, ro) {
           ${f('localCaseNo', 'Local case #', 'Your agency #')}${f('labRequestNo', 'Lab request #', 'Optional')}
           ${f('agency', 'Outside agency', 'Requesting agency', 'dl-agencies')}${f('agencyCaseNo', 'Agency case #', "Their case / report #")}
           ${f('caseAgent', 'Case agent / requestor', 'Name')}${f('agentContact', 'Agent contact', 'Phone / email')}
-          ${f('offense', 'Offense / case type', 'e.g. CSAM, Homicide, Fraud')}
-          <div class="field"><label>Tags</label>${chipsInput('tags', c.tags, 'dl-tags', ro, 'Add tag + Enter')}</div>
+          <div class="field"><label>Offense / case type</label><select class="input" data-field="offense" ${dis}><option value="">—</option>
+            ${offOpts.map((o) => `<option ${c.offense === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>
+          ${f('jurisdiction', 'Jurisdiction', 'Where the crime / investigation originated', 'dl-juris')}
+          <div class="field span2"><label>Suspect(s)</label>${chipsInput('suspects', c.suspects, '', ro, 'Name + Enter')}</div>
+          <div class="field span2"><label>Tags</label>${chipsInput('tags', c.tags, 'dl-tags', ro, 'Add tag + Enter')}</div>
           <div class="field"><label>Legal authority</label><select class="input" data-field="legalAuthority" ${dis}><option value="">—</option>
             ${S.meta.legalTypes.map((t) => `<option ${c.legalAuthority === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
           ${f('authorityRef', 'Warrant # / reference', 'Warrant #, signing judge, consent form…')}
         </div></div>
-      <div class="card"><div class="card-head"><h3>Tools Used</h3><span class="hint">Tools logged when you image or process a device roll up here.</span></div>
+      <div class="card"><div class="card-head"><h3>Tools Used</h3><span class="hint">Tools recorded on images and history entries roll up here, with versions.</span></div>
         ${chipsInput('tools', c.tools, 'dl-tools', ro, 'Add tool + Enter')}
         ${devTools.length ? `<div class="row wrap" style="margin-top:10px;gap:6px"><span class="muted" style="font-size:12px">From devices:</span>${[...new Set(devTools)].map((t) => `<span class="pill accent">${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
@@ -899,9 +945,12 @@ function devSortKey(c, d) {
   return [d.notRequested ? 2 : devReleased(d) ? 1 : 0, q.due !== null && q.due < 0 ? 0 : 1, d.bench ? 0 : 1, q.due ?? 9999, -stageIdx(devStage(d)), -(PRIO_W[devPrio(c, d)] ?? 30), String(d.item || '').padStart(6, '0')];
 }
 const cmpKeys = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return 0; };
+// item, model, serial, owner, access, image files / hashes / tools, to-dos: what you'd search a device by
+const devHay = (d) => [d.item, d.type, d.makeModel, d.serial, d.owner, d.access, d.accessNote, ...devToolTexts(d),
+  ...(d.images || []).flatMap((im) => [im.file, im.format, im.method, ...(im.hashes || []).map((h) => h.value)]), ...devTasks(d).map((t) => t.text)].join(' ');
 function devMatches(d, q) {
   if (!q) return true;
-  return [d.item, d.type, d.makeModel, d.serial, d.owner, d.hash, ...(d.tools || []), ...devTasks(d).map((t) => t.text)].join(' ').toLowerCase().includes(q);
+  return devHay(d).toLowerCase().includes(q);
 }
 function caseDevices(c, ro) {
   const devs = c.devices || [];
@@ -936,7 +985,7 @@ function devRow(c, d, ro) {
   const last = (d.milestones || []).slice(-1)[0];
   let mid;
   if (d.notRequested) mid = `<span class="faint">Not requested for exam</span>`;
-  else if (devReleased(d)) mid = `<span class="ok-t">✓ ${esc(last ? msText(last) : 'Released')}</span>`;
+  else if (devReleased(d)) mid = `<span class="ok-t">✓ ${esc(last ? msText(last, d) : 'Released')}</span>`;
   else mid = `<span class="faint">Next</span> ${esc(STAGE_NEXT[st].short)}${todo ? ` <span class="muted">· ${todo.flag ? '⚑ ' : ''}${esc(todo.text)}</span>` : ''}`;
   return `<div class="dv ${open ? 'open' : ''} ${d.bench && act ? 'bench' : ''} ${act ? '' : 'finished'}" style="--pc:var(--p-${pr})">
     <div class="dv-row" data-action="dev-expand" data-dev="${d.id}">
@@ -953,18 +1002,38 @@ function devRow(c, d, ro) {
     ${open ? devBody(c, d, ro) : ''}
   </div>`;
 }
+// one image record: what it was made from, with what, through which write blocker, and its hashes
+function imgCard(d, im, lvl, ro) {
+  const src = imgSource(im, d);
+  const meta = [toolText(im.tool), im.method, im.format, sizeText(im)].filter(Boolean).map(esc).join(' <span class="faint">·</span> ');
+  return `<div class="img-card" style="--lvl:${lvl}" ${ro ? '' : `data-action="image-edit" data-dev="${d.id}" data-img="${im.id}" title="Click to view or correct"`}>
+    <div class="img-top"><b>${esc(imgName(im))}</b>${src ? `<span class="pill">${esc(src)}</span>` : '<span class="pill accent">from device</span>'}
+      ${im.verified ? '<span class="pill ok">✓ verified</span>' : ''}<span class="grow"></span><span class="faint" style="font-size:11.5px">${esc(fmtAt(im.at))}</span></div>
+    ${meta ? `<div class="img-meta">${meta}</div>` : ''}
+    ${im.writeBlocker ? `<div class="img-meta faint">Write blocker: ${esc(toolText(im.writeBlocker))}</div>` : ''}
+    ${im.file ? `<div class="img-meta mono">${esc(im.file)}</div>` : ''}
+    ${(im.hashes || []).map((h) => `<div class="img-hash"><span>${esc(h.algo || 'Hash')}</span><code>${esc(h.value)}</code></div>`).join('')}
+    ${im.note ? `<div class="img-meta muted">${esc(im.note)}</div>` : ''}
+  </div>`;
+}
 function devBody(c, d, ro) {
   const dis = ro ? 'disabled' : '';
   const ot = sortTasks(devOpenTasks(d));
   const doneT = devTasks(d).filter((t) => t.done).map((t) => ({ ...t, _dev: d.id })).sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
   const ms = (d.milestones || []).slice().reverse();
-  const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', isMobile(d.type) && d.lockState !== 'Unknown' ? d.lockState : ''], ['Encryption', encText(d)], ['Acquisition', d.acquisition], ['Capacity', d.storage], ['Tools', (d.tools || []).join(', ')], ['Hash', d.hash]]
-    .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Hash' || k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
+  const kv = [['Serial/IMEI', d.serial], ['Owner/source', d.owner], ['Lock state', isMobile(d.type) && d.lockState !== 'Unknown' ? d.lockState : ''], ['Encryption', encText(d)], ['Access', accessText(d)], ['Capacity', d.storage], ['Tools', devToolTexts(d).join(', ')]]
+    .filter(([, v]) => v).map(([k, v]) => `<span>${k}</span><span class="${k === 'Serial/IMEI' ? 'mono' : ''}">${esc(v)}</span>`).join('');
+  const chain = imageChain(d);
+  const imgBlock = `<div class="section-title" style="margin-top:14px">Images &amp; hashes${chain.length ? ` <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">· ${chain.length}</span>` : ''}</div>
+      ${chain.map(({ im, lvl }) => imgCard(d, im, lvl, ro)).join('') || `<div class="faint" style="font-size:13px;padding:2px 0 6px">No images recorded.${ro ? '' : ' They are added when you mark the device imaged, or with the button below.'}</div>`}
+      ${ro ? '' : `<button class="btn sm ghost" data-action="image-add" data-dev="${d.id}" style="margin-top:4px">${icon('plus')}Add image</button>`}`;
   return `<div class="dv-body">
     <div class="dv-tasks">
       <div class="section-title">History</div>
-      <div class="ms-list">${ms.map((m) => `<div class="ms"><i class="st-${m.stage === 'move' ? 'nr' : m.stage}"></i><div><div>${esc(msText(m))}</div><div class="faint">${esc(fmtAt(m.at))}</div></div></div>`).join('')
+      <div class="ms-list">${ms.map((m) => `<div class="ms"><i class="st-${m.stage === 'move' ? 'nr' : m.stage}"></i><div style="flex:1;min-width:0"><div>${esc(msText(m, d))}</div><div class="faint">${esc(fmtAt(m.at))}</div></div>
+          ${ro ? '' : `<button class="ms-edit" data-action="ms-edit" data-dev="${d.id}" data-ms="${m.id}" title="Correct this entry (the device stays where it is)">${icon('edit')}</button>`}</div>`).join('')
         || `<div class="faint" style="font-size:13px;padding:2px 0 8px">Nothing logged yet.${devActive(d) && !ro ? ` Press <b>${esc(STAGE_NEXT[devStage(d)].btn)}</b> when it's done.` : ''}</div>`}</div>
+      ${imgBlock}
       <div class="section-title" style="margin-top:14px">Notes &amp; to-dos <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">— optional, not logged</span></div>
       ${ro ? '' : `<form class="row" style="gap:6px;margin-bottom:8px" data-form="add-task" data-dev="${d.id}">
         <input class="input" name="text" placeholder="e.g. Get passcode from detective…" data-fk="dt-${d.id}" required>
@@ -1056,7 +1125,7 @@ function openModal({ title, body, foot, size = '', onSubmit, state, onCancel }) 
     <div class="modal-body">${body}</div>
     <div class="modal-foot">${foot || `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Save</button>`}</div>
   </form>${datalists()}</div>`;
-  const first = $('#modalRoot [autofocus]') || $('#modalRoot .modal-body input, #modalRoot .modal-body textarea');
+  const first = $('#modalRoot [autofocus]') || $$('#modalRoot .modal-body input, #modalRoot .modal-body textarea').find((x) => x.offsetParent !== null && !x.disabled);
   if (first) setTimeout(() => first.focus(), 30);
 }
 function closeModal() { $('#modalRoot').innerHTML = ''; S.modal = null; }
@@ -1085,7 +1154,9 @@ function newCaseModal() {
       <div class="field"><label>Local case #</label><input class="input mono" name="localCaseNo" ${S.settings && S.settings.leadNumber === 'agency' ? '' : 'autofocus'} placeholder="e.g. 26-004417"></div>
       <div class="field"><label>Agency case #</label><input class="input mono" name="agencyCaseNo" ${S.settings && S.settings.leadNumber === 'agency' ? 'autofocus' : ''}></div>
       <div class="field"><label>Outside agency</label><input class="input" name="agency" list="dl-agencies"></div>
-      <div class="field"><label>Offense / case type</label><input class="input" name="offense"></div>
+      <div class="field"><label>Offense / case type</label><select class="input" name="offense"><option value="">—</option>${(S.settings.offenses || []).map((o) => `<option>${esc(o)}</option>`).join('')}</select></div>
+      <div class="field"><label>Jurisdiction</label><input class="input" name="jurisdiction" list="dl-juris" placeholder="Where it originated"></div>
+      <div class="field"><label>Suspect(s)</label><input class="input" name="suspects" placeholder="Separate several with ;"></div>
       <div class="field span2"><label>Case name / description</label><input class="input" name="title" placeholder="e.g. Doe – Child Exploitation  (shown next to the case #)"></div>
       <div class="field"><label>Case agent / requestor</label><input class="input" name="caseAgent"></div>
       <div class="field"><label>Agent contact</label><input class="input" name="agentContact"></div>
@@ -1099,6 +1170,7 @@ function newCaseModal() {
     foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${icon('plus')}Create case</button>`,
     onSubmit: async (fd) => {
       const data = Object.fromEntries(fd.entries());
+      data.suspects = String(data.suspects || '').split(';').map((x) => x.trim()).filter(Boolean);
       if (!data.title && !data.localCaseNo && !data.agencyCaseNo) { toast('Give it at least a title or a case number.', true); return; }
       const c = await api('POST', 'cases', data);
       closeModal();
@@ -1112,7 +1184,7 @@ function newCaseModal() {
 
 function deviceModal(devId, carry) {
   const c = S.current; const ro = isArchived(c);
-  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), stage: 'intake', tools: [], tasks: [], milestones: [], lockState: 'Unknown', ...(carry || {}) };
+  const d = devId ? clone((c.devices || []).find((x) => x.id === devId)) : { id: uid(), stage: 'intake', tasks: [], milestones: [], images: [], lockState: 'Unknown', ...(carry || {}) };
   if (!d) return;
   const v = (k) => esc(d[k] || '');
   const dis = ro ? 'disabled' : '';
@@ -1121,7 +1193,6 @@ function deviceModal(devId, carry) {
   const nextItem = nums.length ? Math.max(...nums) + 1 : 1;
   openModal({
     title: devId ? `Device — ${esc(devName(d))}` : 'Add Device',
-    state: { tools: d.tools || [] },
     body: `<div class="grid3">
       <div class="field"><label>Evidence item #</label><input class="input" name="item" value="${devId ? v('item') : nextItem}" ${dis} autofocus></div>
       <div class="field"><label>Device type</label><input class="input" name="type" value="${v('type')}" list="dl-devtypes" ${dis} placeholder="Mobile Phone…"></div>
@@ -1134,9 +1205,8 @@ function deviceModal(devId, carry) {
       <div class="field" data-encfield ${isEncrypted(d.encryption) ? '' : 'hidden'}><label>Encryption type / software</label><input class="input" name="encType" value="${v('encType')}" list="dl-enc" ${dis} placeholder="BitLocker, VeraCrypt, FileVault…"></div>
       <div class="field"><label>Priority</label>${sel('priority', [{ key: '', label: `Same as case (${prioLabel(c.priority)})` }].concat(S.meta.priorities), d.priority || '')}</div>
       <div class="field"><label>Device due date</label><input class="input" type="date" name="due" value="${v('due')}" ${dis}></div>
-      ${devId ? `<div class="field"><label>Acquisition type</label>${sel('acquisition', [''].concat(S.meta.acqTypes), d.acquisition)}</div>
-      <div class="field span2"><label>Hash value(s)</label><input class="input mono" name="hash" value="${v('hash')}" ${dis} placeholder="SHA-256 / MD5 of extraction or image"></div>
-      <div class="field span3"><label>Tools used on this device</label>${chipsInput('tools', d.tools, 'dl-tools', ro, 'Add tool + Enter')}</div>` : ''}
+      <div class="field" data-accfield ${needsAccess(d.type, d.lockState, d.encryption) ? '' : 'hidden'}><label>How access was gained</label>${sel('access', [''].concat(accessOpts(d.access)), d.access || '')}</div>
+      <div class="field span2" data-accfield ${needsAccess(d.type, d.lockState, d.encryption) ? '' : 'hidden'}><label>Access detail <span class="faint" style="text-transform:none;letter-spacing:0">(optional)</span></label><input class="input" name="accessNote" value="${v('accessNote')}" ${dis} placeholder="e.g. 6-digit passcode from suspect · GrayKey BFU brute force, 3 days · recovery key from Microsoft account"></div>
       <div class="field span3"><label>Notes</label><textarea class="input" name="notes" rows="2" ${dis} placeholder="Condition, damage, SIM/SD present, passcode attempts…">${v('notes')}</textarea></div>
       ${devId ? '' : `<label class="span3 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="requested" ${d.notRequested ? '' : 'checked'} style="accent-color:var(--accent)"> <span><b>Requested for exam</b> <span class="muted">— untick for items you're holding but not examining (kept in the case, off your queue)</span></span></label>`}
     </div>`,
@@ -1149,8 +1219,9 @@ function deviceModal(devId, carry) {
       if (ro) return closeModal();
       const data = Object.fromEntries(fd.entries());
       const requested = !!data.requested; delete data.requested;
-      const nd = { ...d, ...data, tools: S.modal.state.tools };
+      const nd = { ...d, ...data };
       if (!isEncrypted(nd.encryption)) nd.encType = '';
+      if (!needsAccess(nd.type, nd.lockState, nd.encryption)) { nd.access = ''; nd.accessNote = ''; }
       if (!devId && !isMobile(nd.type) && nd.lockState === 'Unknown') nd.lockState = 'Not applicable';
       if (!devId) nd.notRequested = !requested;
       const devices = clone(c.devices || []);
@@ -1166,15 +1237,16 @@ function deviceModal(devId, carry) {
 }
 
 // completing a device's current stage: one dialog, one clean log line
+const accessOpts = (cur) => { const a = S.settings.accessMethods || []; return cur && !a.includes(cur) ? [cur, ...a] : a; };
 const nowLocal = () => { const n = new Date(); n.setMinutes(n.getMinutes() - n.getTimezoneOffset()); return n.toISOString().slice(0, 16); };
 function milestoneModal(caseId, devId) {
   const c = getCase(caseId), d = c && findDev(c, devId); if (!d || !devActive(d)) return;
   const st = devStage(d), cfg = STAGE_NEXT[st], to = nextStageKey(st);
+  const im = st === 'acquisition' ? blankImage(d) : null;
   const fieldsBy = {
-    acquisition: `<div class="field"><label>Tool</label><input class="input" name="tool" list="dl-tools" placeholder="GrayKey, Cellebrite UFED, FTK Imager…" autofocus></div>
-      <div class="field"><label>Acquisition type</label><select class="input" name="acq">${[''].concat(S.meta.acqTypes).map((o) => `<option ${d.acquisition === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>
-      <div class="field span2"><label>Hash (optional)</label><input class="input mono" name="hash" placeholder="SHA-256 / MD5"></div>`,
-    processing: `<div class="field span2"><label>Processed with</label><input class="input" name="tool" list="dl-tools" placeholder="Magnet AXIOM, Physical Analyzer…" autofocus></div>`,
+    acquisition: im && `<div class="field span2"><div class="ms-sub">${esc(imgName(im))} <span class="faint">· add more images (e.g. a working E01 made from this one) afterwards from the device's Images list</span></div>${imageFields(d, im, false)}</div>`,
+    processing: `<div class="field span2"><label>Processed with</label>${toolsField([])}</div>`,
+    analysis: `<div class="field span2"><label>Analyzed with</label>${toolsField([])}</div>`,
     reporting: `<div class="field span2"><label>Provided to</label><input class="input" name="to" value="${esc(c.caseAgent || '')}" placeholder="Detective / prosecutor" autofocus></div>`,
     return: `<div class="field span2"><label>How</label><div class="row" style="gap:16px">
         <label class="row" style="gap:6px;cursor:pointer"><input type="radio" name="method" value="returned" checked> Returned to…</label>
@@ -1182,7 +1254,7 @@ function milestoneModal(caseId, devId) {
       <div class="field span2"><label>To whom / where</label><input class="input" name="to" value="${esc(c.caseAgent || '')}" placeholder="Det. Park · or property locker / bag #" autofocus></div>`,
   };
   openModal({
-    title: `${esc(cfg.verb)} — ${esc(devName(d))}`, size: 'sm',
+    title: `${esc(cfg.verb)} — ${esc(devName(d))}`, size: st === 'acquisition' ? '' : 'sm',
     body: `<div class="ms-head">${icon(deviceIcon(d.type))}<div><b>${esc(devDesc(d) || d.type || devName(d))}</b><div class="muted" style="font-size:12px">${caseLabel(c, 'sm')}</div></div>
         <span class="grow"></span><span class="ms-move">${devStPill(d)} → <span class="pill stp st-${to}">${esc(stageLabel(to))}</span></span></div>
       <div class="grid2" style="margin-top:12px">
@@ -1193,15 +1265,22 @@ function milestoneModal(caseId, devId) {
       <div class="faint" style="font-size:12px;margin-top:10px">Writes one line to the case log.</div>`,
     foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${icon('check')}${esc(cfg.btn)}</button>`,
     onSubmit: async (fd) => {
-      const f = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
-      const m = { id: uid(), stage: st, ...f };
-      const patch = { stage: to, milestones: [...(d.milestones || []), m] };
-      if (f.tool && !(d.tools || []).includes(f.tool)) patch.tools = [...(d.tools || []), f.tool];
-      if (f.acq) patch.acquisition = f.acq;
-      if (f.hash) patch.hash = f.hash;
+      const s = (k) => String(fd.get(k) || '').trim();
+      const added = [], m = { id: uid(), stage: st, at: s('at'), note: s('note') };
+      const patch = { stage: to };
+      if (st === 'acquisition') {
+        const nim = readImage(fd, { ...im, at: s('at') }, added);
+        if (!imageEmpty(nim)) { patch.images = [...(d.images || []), nim]; m.images = [nim.id]; }
+      }
+      if (st === 'processing' || st === 'analysis') { const tools = readTools(fd, [], added); if (tools.length) m.tools = tools; }
+      if (st === 'reporting' || st === 'return') { if (s('to')) m.to = s('to'); }
+      if (st === 'return') m.method = s('method') || 'returned';
+      if (!m.note) delete m.note;
+      patch.milestones = [...(d.milestones || []), m];
       if (to === 'released') patch.bench = false;
       if (st === 'intake' && !d.bench && !activeDevs(c).some((x) => x.bench)) patch.bench = true; // starting work = it's on your bench
       if (!await saveDevice(c, d.id, patch)) return;
+      await addToInventory(added);
       closeModal();
       toast(`✓ ${devName(d)} — ${cfg.verb.toLowerCase()}${to === 'released' ? '' : ` · now in ${stageLabel(to)}`}`);
     },
@@ -1264,6 +1343,313 @@ function archiveModal() {
       location.hash = `#/archived/${r.id}/overview`;
     },
   });
+}
+
+// ============================================================================ 1.6: lab inventory, images & hashes, corrections
+const KIND_LABEL = { software: 'Software', writeblocker: 'Write blockers', imager: 'Imagers (hardware)' };
+const inv = () => S.settings.inventory || [];
+const snapTool = (i) => ({ name: i.name, maker: i.maker || '', version: i.version || '', kind: i.kind });
+const sameTool = (a, b) => !!a && !!b && typeof a === 'object' && a.name === b.name && (a.version || '') === (b.version || '') && (a.maker || '') === (b.maker || '');
+const imgName = (im) => `Image ${im.n || '?'}`;
+const sizeText = (im) => (im.size !== '' && im.size != null ? `${im.size} ${im.sizeUnit || 'GB'}` : '');
+const accessText = (d) => [d.access, d.accessNote].filter(Boolean).join(' — ');
+// the "how was access gained" fields matter for locked phones and encrypted media
+const needsAccess = (type, lock, enc) => (isMobile(type) && /^(locked|unlocked)/i.test(lock || '')) || isEncrypted(enc);
+function imgSource(im, d) {
+  if (!im.source || im.source === 'device') return '';
+  const p = (d.images || []).find((x) => x.id === im.source);
+  return p ? `from ${imgName(p)}` : 'from an earlier image';
+}
+// images in chain order: each derived image right under the one it was made from
+function imageChain(d) {
+  const imgs = (d.images || []).slice().sort((a, b) => (a.n || 0) - (b.n || 0));
+  const ids = new Set(imgs.map((x) => x.id)), out = [], seen = new Set();
+  const walk = (parent, lvl) => imgs.forEach((im) => {
+    const src = im.source && ids.has(im.source) ? im.source : 'device';
+    if (src === parent && !seen.has(im.id)) { seen.add(im.id); out.push({ im, lvl }); walk(im.id, lvl + 1); }
+  });
+  walk('device', 0);
+  imgs.filter((im) => !seen.has(im.id)).forEach((im) => out.push({ im, lvl: 0 }));
+  return out;
+}
+const descendants = (d, id) => { const out = new Set([id]); let grew = true; while (grew) { grew = false; (d.images || []).forEach((x) => { if (out.has(x.source) && !out.has(x.id)) { out.add(x.id); grew = true; } }); } return out; };
+
+// a pick list of the lab inventory; keeps whatever was recorded (even a retired or since-updated version)
+function toolPicker(name, kinds, cur, none = '— Select —') {
+  const items = inv().filter((i) => kinds.includes(i.kind));
+  const hit = cur && items.find((i) => sameTool(snapTool(i), cur));
+  let opts = `<option value="">${esc(none)}</option>`;
+  if (cur && !hit) opts += `<option value="__cur" selected>${esc(toolText(cur))} (as recorded)</option>`;
+  kinds.forEach((k) => {
+    const g = items.filter((i) => i.kind === k && (!i.retired || (hit && hit.id === i.id)));
+    if (g.length) opts += `<optgroup label="${esc(KIND_LABEL[k])}">${g.map((i) => `<option value="${i.id}" ${hit && hit.id === i.id ? 'selected' : ''}>${esc(toolText(snapTool(i)))}${i.retired ? ' (retired)' : ''}</option>`).join('')}</optgroup>`;
+  });
+  opts += '<option value="__other">Other — type it in…</option>';
+  return `<div class="toolpick" data-tp="${name}">
+    <select class="input" name="${name}__sel">${opts}</select>
+    <div class="tp-other" hidden>
+      <input class="input" name="${name}__name" placeholder="Name">
+      <input class="input" name="${name}__version" placeholder="Version / firmware">
+      <input class="input" name="${name}__maker" placeholder="Manufacturer / author">
+      <label class="row faint" style="gap:6px;font-size:12px;cursor:pointer;grid-column:1/-1"><input type="checkbox" name="${name}__add" checked> Add it to my inventory</label>
+    </div></div>`;
+}
+function readTool(fd, name, cur, kind, added) {
+  const v = fd.get(name + '__sel') || '';
+  if (!v) return null;
+  if (v === '__cur') return cur;
+  if (v === '__other') {
+    const g = (k) => String(fd.get(`${name}__${k}`) || '').trim();
+    const t = { name: g('name'), version: g('version'), maker: g('maker'), kind };
+    if (!t.name) throw new Error('Type the name of the tool, or pick one from the list.');
+    if (fd.get(name + '__add')) added.push({ id: 't' + uid(), ...t, retired: false });
+    return t;
+  }
+  const i = inv().find((x) => x.id === v);
+  return i ? snapTool(i) : null;
+}
+async function addToInventory(added) {
+  const fresh = added.filter((a) => !inv().some((i) => sameTool(snapTool(i), a)));
+  if (!fresh.length) return;
+  try { S.settings = await api('PUT', 'settings', { inventory: [...inv(), ...fresh] }); } catch (e) { toast(`Saved, but couldn't add it to the inventory: ${e.message}`, true); }
+}
+// one or more software tools (processing / analysis)
+function toolsField(tools) {
+  const list = tools && tools.length ? tools : [null];
+  return `<div data-toolrows>${list.map((t, i) => toolPicker('tl' + i, ['software'], t, '— Select tool —')).join('')}</div>
+    <button type="button" class="btn sm ghost" data-action="tool-add" style="margin-top:6px">${icon('plus')}Another tool</button>`;
+}
+function readTools(fd, cur, added) {
+  const out = [];
+  for (let i = 0; fd.has(`tl${i}__sel`); i++) { const t = readTool(fd, 'tl' + i, (cur || [])[i], 'software', added); if (t) out.push(t); }
+  return out;
+}
+
+// hashes: as many as you like, each with its algorithm (list editable in Settings)
+function hashRow(h) {
+  const algos = S.settings.hashAlgos || [];
+  const list = !h.algo || algos.includes(h.algo) ? algos : [h.algo, ...algos];
+  return `<div class="hash-row"><select class="input" name="h_algo">${h.algo ? '' : '<option value="">Unknown</option>'}${list.map((a) => `<option ${a === h.algo ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+    <input class="input mono" name="h_value" value="${esc(h.value || '')}" placeholder="Hash value" spellcheck="false" autocomplete="off">
+    <button type="button" class="btn icon ghost" data-action="hash-del" title="Remove this hash">${icon('x')}</button></div>`;
+}
+function hashRows(hashes) {
+  const first = (S.settings.hashAlgos || [])[0] || '';
+  return `<div data-hashrows>${(hashes && hashes.length ? hashes : [{ algo: first, value: '' }]).map(hashRow).join('')}</div>
+    <button type="button" class="btn sm ghost" data-action="hash-add">${icon('plus')}Add another hash</button>`;
+}
+function readHashes(fd) {
+  const algos = fd.getAll('h_algo'), vals = fd.getAll('h_value'), out = [];
+  vals.forEach((raw, i) => {
+    const v = String(raw || '').replace(/\s+/g, ''); if (!v) return;
+    const a = algos[i] || '', len = (S.meta.hashLen || {})[a];
+    if (len && !new RegExp(`^[0-9a-fA-F]{${len}}$`).test(v)) throw new Error(`That ${a} isn't right: it should be ${len} hex characters (0-9, a-f) and this one is ${v.length}. Check for a typo, or pick a different algorithm.`);
+    out.push({ algo: a, value: v });
+  });
+  return out;
+}
+
+const blankImage = (d) => ({ id: 'i' + uid(), n: (d.images || []).reduce((m, x) => Math.max(m, x.n || 0), 0) + 1, source: 'device', method: '', format: '', tool: null,
+  writeBlocker: null, hashes: [], verified: false, file: '', size: '', sizeUnit: 'GB', at: nowLocal(), note: '' });
+function imageFields(d, im, withAt = true) {
+  const bad = descendants(d, im.id); // an image can't be made from itself or its own copies
+  const srcOpts = (d.images || []).filter((x) => !bad.has(x.id));
+  return `<div class="grid2">
+    <div class="field span2"><label>Made from</label><select class="input" name="source"><option value="device">The device itself</option>${srcOpts.map((x) => `<option value="${x.id}" ${im.source === x.id ? 'selected' : ''}>${esc(imgName(x))}${x.format ? ' — ' + esc(x.format) : ''}${x.tool ? ' · ' + esc(x.tool.name || x.tool) : ''}</option>`).join('')}</select></div>
+    <div class="field"><label>Tool / imager</label>${toolPicker('tool', ['software', 'imager'], im.tool)}</div>
+    <div class="field"><label>Write blocker</label>${toolPicker('wb', ['writeblocker'], im.writeBlocker, 'None / not applicable')}</div>
+    <div class="field"><label>Method</label><input class="input" name="method" list="dl-methods" value="${esc(im.method || '')}" placeholder="Full File System, Physical…"></div>
+    <div class="field"><label>Format</label><input class="input" name="format" list="dl-formats" value="${esc(im.format || '')}" placeholder="Raw / DD, E01, ZIP…"></div>
+    <div class="field"><label>File name / location</label><input class="input mono" name="file" value="${esc(im.file || '')}" placeholder="26-004512_Item1.E01"></div>
+    <div class="field"><label>Size</label><div class="row" style="gap:6px"><input class="input" name="size" type="number" step="any" min="0" value="${esc(im.size ?? '')}" style="flex:1;min-width:0">
+      <select class="input" name="sizeUnit" style="width:78px">${['MB', 'GB', 'TB'].map((u) => `<option ${(im.sizeUnit || 'GB') === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div></div>
+    ${withAt ? `<div class="field span2"><label>Date &amp; time</label><input class="input" type="datetime-local" name="at" value="${esc(im.at || '')}"></div>` : ''}
+    <div class="field span2"><label>Hashes</label>${hashRows(im.hashes)}</div>
+    <label class="span2 row" style="gap:8px;cursor:pointer"><input type="checkbox" name="verified" ${im.verified ? 'checked' : ''} style="accent-color:var(--ok)"> <span><b>Verified</b> <span class="muted">— hashes checked against the source / acquisition</span></span></label>
+    <div class="field span2"><label>Note (optional)</label><input class="input" name="imnote" value="${esc(im.note || '')}" placeholder="e.g. Base image kept on evidence NAS · working copy for AXIOM"></div>
+  </div>`;
+}
+function readImage(fd, im, added) {
+  const s = (k) => String(fd.get(k) || '').trim();
+  return { ...im, source: fd.get('source') || 'device', tool: readTool(fd, 'tool', im.tool, 'software', added), writeBlocker: readTool(fd, 'wb', im.writeBlocker, 'writeblocker', added),
+    method: s('method'), format: s('format'), file: s('file'), size: s('size') === '' ? '' : Number(s('size')), sizeUnit: s('sizeUnit') || 'GB',
+    at: fd.has('at') ? s('at') : im.at || '', hashes: readHashes(fd), verified: !!fd.get('verified'), note: s('imnote') };
+}
+const imageEmpty = (im) => !im.tool && !im.method && !im.format && !im.file && im.size === '' && !im.hashes.length && !im.note;
+
+function imageModal(caseId, devId, imgId) {
+  const c = getCase(caseId), d = c && findDev(c, devId); if (!d) return;
+  const ro = isArchived(c), imgs = d.images || [];
+  const im = imgId ? clone(imgs.find((x) => x.id === imgId) || {}) : blankImage(d);
+  if (imgId && !im.id) return;
+  openModal({
+    title: `${imgId ? esc(imgName(im)) : 'Add image'} — ${esc(devName(d))}`,
+    body: `<fieldset class="plain" ${ro ? 'disabled' : ''}>${imageFields(d, im)}</fieldset>
+      <div class="faint" style="font-size:12px;margin-top:10px">${imgId ? 'Changes are written to the case log with the old and new values.' : 'Writes one line to the case log. Add as many images as the device needs: a base image and the working copies made from it.'}</div>`,
+    foot: ro ? '<button type="button" class="btn" data-action="close-modal">Close</button>'
+      : `${imgId ? `<button type="button" class="btn danger ghost" data-action="image-remove" data-dev="${d.id}" data-img="${im.id}" style="margin-right:auto">${icon('trash')}Remove image</button>` : ''}
+        <button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">${imgId ? 'Save image' : 'Add image'}</button>`,
+    onSubmit: async (fd) => {
+      if (ro) return closeModal();
+      const added = [], nim = readImage(fd, im, added);
+      const images = imgId ? imgs.map((x) => (x.id === nim.id ? nim : x)) : [...imgs, nim];
+      if (!await saveDevice(c, d.id, { images })) return;
+      await addToInventory(added);
+      closeModal();
+      toast(imgId ? `${imgName(nim)} updated` : `${imgName(nim)} added to ${devName(d)}`);
+    },
+  });
+}
+
+// correct (or remove) a history entry without moving the device anywhere
+function msEditModal(caseId, devId, msId) {
+  const c = getCase(caseId), d = c && findDev(c, devId); if (!d) return;
+  const m = clone((d.milestones || []).find((x) => x.id === msId) || {}); if (!m.id) return;
+  const curTools = m.tools && m.tools.length ? m.tools : m.tool ? [m.tool] : [];
+  const linked = (d.images || []).filter((x) => (m.images || []).includes(x.id));
+  const extra = {
+    acquisition: `<div class="field span2"><label>Images</label><div class="muted" style="font-size:13px">${linked.length ? linked.map((x) => esc(imgName(x) + (x.format ? ' — ' + x.format : ''))).join(', ') + '. Correct them in the device\'s <b>Images &amp; hashes</b> list.' : (m.tool || m.acq || m.hash) ? esc([m.tool, m.acq, m.hash].filter(Boolean).join(' · ')) : 'None recorded.'}</div></div>`,
+    processing: `<div class="field span2"><label>Processed with</label>${toolsField(curTools)}</div>`,
+    analysis: `<div class="field span2"><label>Analyzed with</label>${toolsField(curTools)}</div>`,
+    reporting: `<div class="field span2"><label>Provided to</label><input class="input" name="to" value="${esc(m.to || '')}"></div>`,
+    return: `<div class="field span2"><label>How</label><div class="row" style="gap:16px">
+        <label class="row" style="gap:6px;cursor:pointer"><input type="radio" name="method" value="returned" ${m.method !== 'booked' ? 'checked' : ''}> Returned to…</label>
+        <label class="row" style="gap:6px;cursor:pointer"><input type="radio" name="method" value="booked" ${m.method === 'booked' ? 'checked' : ''}> Booked into property</label></div></div>
+      <div class="field span2"><label>To whom / where</label><input class="input" name="to" value="${esc(m.to || '')}"></div>`,
+    move: `<div class="field span2"><label>Moved to</label><select class="input" name="to">${S.meta.stages.concat([{ key: 'released', label: 'Released' }]).map((o) => `<option value="${o.key}" ${m.to === o.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`,
+  };
+  openModal({
+    title: `Correct entry — ${esc(devName(d))}`, size: 'sm',
+    body: `<div class="ms-head">${icon('edit')}<div><b>${esc(msText(m, d))}</b><div class="muted" style="font-size:12px">${esc(fmtAt(m.at))}</div></div></div>
+      <div class="grid2" style="margin-top:12px">${extra[m.stage] || ''}
+        <div class="field span2"><label>Date &amp; time</label><input class="input" type="datetime-local" name="at" value="${esc((m.at || '').slice(0, 16))}"></div>
+        <div class="field span2"><label>Note</label><input class="input" name="note" value="${esc(m.note || '')}"></div></div>
+      <div class="faint" style="font-size:12px;margin-top:10px">The device stays where it is. The correction is written to the case log with the old and new values.</div>`,
+    foot: `<button type="button" class="btn danger ghost" data-action="ms-remove" data-dev="${d.id}" data-ms="${m.id}" style="margin-right:auto">${icon('trash')}Remove entry</button>
+      <button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn primary">Save correction</button>`,
+    onSubmit: async (fd) => {
+      const added = [], nm = { ...m, at: String(fd.get('at') || ''), note: String(fd.get('note') || '').trim() };
+      if (m.stage === 'processing' || m.stage === 'analysis') { nm.tools = readTools(fd, curTools, added); delete nm.tool; }
+      if (fd.has('to')) nm.to = String(fd.get('to') || '').trim();
+      if (fd.has('method')) nm.method = fd.get('method');
+      if (!await saveDevice(c, d.id, { milestones: (d.milestones || []).map((x) => (x.id === m.id ? nm : x)) })) return;
+      await addToInventory(added);
+      closeModal();
+      toast('Entry corrected. The change is in the case log.');
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------- first run: whose installation is this
+function setupModal() {
+  const st = S.settings;
+  openModal({
+    title: 'Set up this installation', size: 'sm',
+    body: `<div class="muted" style="margin-bottom:14px">Your name and ID are stamped on every case log entry and on the case reference printouts. You can change them any time in Settings.</div>
+      <div class="grid2">
+        <div class="field span2"><label>Examiner name</label><input class="input" name="examiner" value="${esc(st.examiner)}" required autofocus placeholder="Det. Jane Smith"></div>
+        <div class="field"><label>ID / badge #</label><input class="input" name="examinerId" value="${esc(st.examinerId)}" placeholder="e.g. 4471"></div>
+        <div class="field"><label>Unit / agency</label><input class="input" name="unit" value="${esc(st.unit)}" placeholder="Digital Forensics Unit"></div>
+      </div>`,
+    foot: '<button type="button" class="btn" data-action="close-modal">Later</button><button type="submit" class="btn primary">Save</button>',
+    onSubmit: async (fd) => {
+      const v = (k) => String(fd.get(k) || '').trim();
+      S.settings = await api('PUT', 'settings', { examiner: v('examiner'), examinerId: v('examinerId'), unit: v('unit'), setupDone: true });
+      closeModal();
+      $('#brandSub').textContent = S.settings.unit || 'Digital Forensics';
+      toast(`Set up for ${S.settings.examiner}${S.settings.examinerId ? ' (ID ' + S.settings.examinerId + ')' : ''}`);
+      render();
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------- case reference (PDF / Word)
+function reportModal() {
+  const c = S.current; if (!c) return;
+  openModal({
+    title: 'Case reference', size: 'sm',
+    body: `<div class="muted" style="margin-bottom:14px">A clean, device-by-device record of this case to keep beside you while you write the report: case info, every image with its tool, write blocker and hashes, the tools used with versions, and each device's history. It's saved in the case folder and opened for you.</div>
+      <label class="row" style="gap:8px;cursor:pointer;margin-bottom:8px"><input type="checkbox" name="notes" checked style="accent-color:var(--accent)"> Include my working notes</label>
+      <label class="row" style="gap:8px;cursor:pointer"><input type="checkbox" name="log" checked style="accent-color:var(--accent)"> Include the case log</label>`,
+    foot: `<button type="button" class="btn" data-action="close-modal">Cancel</button>
+      <button type="submit" class="btn" name="fmt" value="docx">${icon('note')}Word (.docx)</button>
+      <button type="submit" class="btn primary" name="fmt" value="pdf">${icon('print')}PDF</button>`,
+    onSubmit: async (fd, again, submitter) => {
+      const fmt = (submitter && submitter.value) || 'pdf';
+      const btns = $$('#modalRoot .modal-foot button'); btns.forEach((b) => { b.disabled = true; });
+      if (submitter) submitter.textContent = 'Building…';
+      let r;
+      try { r = await api('POST', `cases/${c.id}/report`, { format: fmt, notes: !!fd.get('notes'), log: !!fd.get('log') }); }
+      catch (e) { btns.forEach((b) => { b.disabled = false; }); if (submitter) submitter.textContent = fmt === 'pdf' ? 'PDF' : 'Word (.docx)'; throw e; }
+      closeModal();
+      if (r.fellBack) toast(`No PDF printer was found, so the printable page was opened instead (${r.name}). Use Print → Save as PDF.`, true);
+      else toast(`Saved “${r.name}” in the case folder${r.opened ? ' and opened it' : ''}`);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------- stats (monthly / annual stat sheets)
+function statsRange(k) {
+  const t = new Date(), y = t.getFullYear(), m = t.getMonth();
+  const r = { month: [new Date(y, m, 1), new Date(y, m + 1, 0)], lastmonth: [new Date(y, m - 1, 1), new Date(y, m, 0)],
+    year: [new Date(y, 0, 1), new Date(y, 11, 31)], lastyear: [new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)] }[k];
+  return r ? r.map(isoDay) : ['', ''];
+}
+async function loadStats() {
+  if (!S.stats) { const [from, to] = statsRange('month'); S.stats = { from, to, basis: 'received', data: null }; }
+  const q = S.stats;
+  try { q.data = await api('GET', `stats?from=${encodeURIComponent(q.from)}&to=${encodeURIComponent(q.to)}&basis=${q.basis}`); } catch (e) { toast(e.message, true); }
+}
+const fmtGB = (gb) => (gb >= 1024 ? `${(gb / 1024).toFixed(2)}<small>TB</small>` : `${Math.round(gb * 10) / 10}<small>GB</small>`);
+function viewStats() {
+  const q = S.stats || {}, d = q.data, sm = d ? d.summary : null;
+  const card = (n, l, cls = '') => `<div class="stat ${cls}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+  const tbl = (title, rows, unit) => `<div class="card"><div class="card-head"><h3>${title}</h3></div>${rows.length ? `<table class="table"><tbody>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td style="text-align:right;width:60px"><b>${v}</b></td></tr>`).join('')}</tbody></table>` : `<div class="faint">None in this range.</div>`}${unit ? `<div class="faint" style="font-size:12px;margin-top:6px">${unit}</div>` : ''}</div>`;
+  const quick = [['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year']];
+  return `<div class="page-head"><div><h1>Stats</h1><div class="sub">For your stat sheets. Cases are counted by the date they were ${q.basis === 'closed' ? 'closed (archived)' : 'received'}.</div></div>
+    <div class="actions"><button class="btn primary" data-action="stats-export">${icon('folder')}Export spreadsheet (CSV)</button></div></div>
+    <div class="card" style="margin-bottom:18px"><div class="row wrap" style="gap:12px">
+      <div class="field" style="margin:0"><label>From</label><input class="input" type="date" value="${esc(q.from)}" data-stats="from"></div>
+      <div class="field" style="margin:0"><label>To</label><input class="input" type="date" value="${esc(q.to)}" data-stats="to"></div>
+      <div class="field" style="margin:0"><label>Count cases by</label><div class="seg"><button class="${q.basis !== 'closed' ? 'on' : ''}" data-action="stats-basis" data-val="received">Received date</button><button class="${q.basis === 'closed' ? 'on' : ''}" data-action="stats-basis" data-val="closed">Closed date</button></div></div>
+      <div class="field" style="margin:0"><label>Quick pick</label><div class="seg">${quick.map(([k, l]) => `<button data-action="stats-quick" data-val="${k}" class="${statsRange(k).join() === [q.from, q.to].join() ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    </div></div>
+    ${!sm ? '<div class="card empty">Loading…</div>' : `
+    <div class="stats" style="grid-template-columns:repeat(6,1fr)">${card(sm.cases, 'Cases')}${card(sm.examined, 'Devices examined')}${card(sm.notRequested, 'Held, not requested')}${card(sm.locked, 'Locked (examined)', sm.locked ? 'warn' : '')}${card(sm.encrypted, 'Encrypted (examined)', sm.encrypted ? 'warn' : '')}${card(fmtGB(sm.dataGB), 'Data volume examined')}</div>
+    <div class="grid2" style="margin-top:18px">
+      ${tbl('Devices by type', sm.byType, 'Examined devices only.')}${tbl('Cases by offense', sm.byOffense)}
+      ${tbl('Cases by jurisdiction', sm.byJurisdiction)}${tbl('Access gained', sm.access, 'Locked or encrypted devices, by how they were opened.')}
+    </div>
+    <div class="card" style="margin-top:18px;padding:4px 6px"><table class="table"><thead><tr><th>Case</th><th>Received</th><th>Item</th><th>Device</th><th>Locked</th><th>Encrypted</th><th>Access</th><th style="text-align:right">GB</th></tr></thead><tbody>
+      ${d.rows.slice(0, 400).map((r) => `<tr><td class="mono">${esc(r['Local case #'] || r['Agency case #'])}</td><td class="muted">${esc(r.Received)}</td><td>${esc(r.Item)}</td><td>${esc([r['Device type'], r['Make / model']].filter(Boolean).join(' · '))}${r.Examined === 'No' ? ' <span class="faint">(not requested)</span>' : ''}</td>
+        <td>${esc(r.Locked)}</td><td>${esc(r.Encrypted)}</td><td class="muted">${esc(r['Access method'])}</td><td style="text-align:right">${esc(r['Data volume (GB)'])}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No cases in this range.</td></tr>'}
+    </tbody></table></div>`}`;
+}
+
+// ---------------------------------------------------------------------------- settings: lab inventory
+async function saveSettingsPatch(patch, quiet) {
+  S.settings = await api('PUT', 'settings', patch);
+  if (!quiet) toast('Saved');
+}
+function inventoryCard() {
+  const tab = S.invTab || 'software';
+  const items = (S.inv || []).filter((i) => i.kind === tab && (S.invRetired || !i.retired));
+  const count = (k) => (S.inv || []).filter((i) => i.kind === k && !i.retired).length;
+  const nRetired = (S.inv || []).filter((i) => i.kind === tab && i.retired).length;
+  return `<div class="card" style="margin-bottom:18px">
+    <div class="card-head"><h3>Lab inventory</h3><span class="right">
+      <div class="seg">${Object.entries(KIND_LABEL).map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="inv-tab" data-val="${k}">${l} <span class="faint">${count(k)}</span></button>`).join('')}</div>
+      <button class="btn sm primary" data-action="inv-add">${icon('plus')}Add</button></span></div>
+    <table class="table inv-table"><thead><tr><th>Name</th><th>Version / firmware</th><th>Manufacturer / author</th><th></th></tr></thead><tbody>
+    ${items.map((i) => `<tr class="${i.retired ? 'retired' : ''}">
+      ${['name', 'version', 'maker'].map((f) => `<td><input class="input" value="${esc(i[f])}" data-inv="${i.id}" data-invf="${f}" data-fk="inv-${i.id}-${f}" placeholder="${{ name: 'Name', version: 'e.g. 8.4.1 / FW 2.0', maker: 'e.g. Magnet Forensics' }[f]}"></td>`).join('')}
+      <td style="white-space:nowrap;text-align:right"><button class="btn sm ghost" data-action="inv-retire" data-id="${i.id}">${i.retired ? 'Bring back' : 'Retire'}</button>
+        <button class="btn icon ghost" data-action="inv-del" data-id="${i.id}" title="Delete">${icon('trash')}</button></td></tr>`).join('')
+      || `<tr><td colspan="4" class="empty">Nothing here yet. Press <b>Add</b>.</td></tr>`}
+    </tbody></table>
+    <div class="row" style="margin-top:8px;gap:10px"><span class="faint" style="font-size:12px;flex:1">Each record keeps the exact name, version and maker used that day, so updating a version here never changes an old case. Retired items drop out of the pick lists but stay on the records that used them.</span>
+      ${nRetired ? `<button class="btn sm ghost" data-action="inv-show-retired">${S.invRetired ? 'Hide' : 'Show'} retired (${nRetired})</button>` : ''}</div>
+  </div>`;
 }
 
 // ============================================================================ events
@@ -1340,15 +1726,6 @@ async function handleAction(el, e) {
     case 'list-prio': S.list.prio = el.dataset.val; return render();
     case 'sort': { const k = el.dataset.key; if (S.list.sort === k) S.list.dir *= -1; else { S.list.sort = k; S.list.dir = 1; } return render(); }
     case 'log-filter': S.logFilter = el.dataset.val; return render();
-    case 'save-settings': {
-      const s = {};
-      $$('[data-setting]').forEach((t) => { s[t.dataset.setting] = t.value.split('\n').map((x) => x.trim()).filter(Boolean); });
-      $$('[data-setting-s]').forEach((t) => { s[t.dataset.settingS] = t.value.trim(); });
-      S.settings = await api('PUT', 'settings', s);
-      $('#brandSub').textContent = S.settings.unit || 'Digital Forensics';
-      toast('Settings saved');
-      return render();
-    }
 
     // task actions (work from dashboard or case)
     case 'toggle-task': {
@@ -1378,6 +1755,53 @@ async function handleAction(el, e) {
     }
     case 'ms-open': return milestoneModal(el.dataset.case, el.dataset.dev);
 
+    // dialogs: extra hash / tool rows
+    case 'hash-add': {
+      const host = el.parentElement.querySelector('[data-hashrows]');
+      host.insertAdjacentHTML('beforeend', hashRow({ algo: (S.settings.hashAlgos || [])[0] || '', value: '' }));
+      return host.lastElementChild.querySelector('input').focus();
+    }
+    case 'hash-del': {
+      const host = el.closest('[data-hashrows]');
+      if (host.children.length > 1) el.closest('.hash-row').remove(); else host.querySelector('input').value = '';
+      return;
+    }
+    case 'tool-add': {
+      const host = el.parentElement.querySelector('[data-toolrows]');
+      host.insertAdjacentHTML('beforeend', toolPicker('tl' + host.children.length, ['software'], null, '— Select tool —'));
+      return host.lastElementChild.querySelector('select').focus();
+    }
+
+    // settings: installation + lab inventory
+    case 'setup': return setupModal();
+    case 'inv-tab': S.invTab = el.dataset.val; return render();
+    case 'inv-show-retired': S.invRetired = !S.invRetired; return render();
+    case 'inv-add': {
+      const id = 't' + uid();
+      S.inv.push({ id, kind: S.invTab || 'software', name: '', maker: '', version: '', retired: false });
+      render();
+      const f = $(`[data-fk="inv-${id}-name"]`); if (f) f.focus();
+      return;
+    }
+    case 'inv-retire': {
+      const i = S.inv.find((x) => x.id === el.dataset.id); if (!i) return;
+      i.retired = !i.retired; await saveInventory(); return toast(i.retired ? `${i.name || 'Item'} retired: it stays on the records that used it` : `${i.name || 'Item'} is back in the pick lists`);
+    }
+    case 'inv-del': {
+      const i = S.inv.find((x) => x.id === el.dataset.id); if (!i) return;
+      if (i.name && !(await confirmModal('Delete from inventory?', `<b>${esc(toolText(snapTool(i)))}</b> will be removed from your pick lists. Records that already used it keep it as written.<br><br>If it's just out of service, <b>Retire</b> it instead.`, 'Delete', true))) return;
+      S.inv = S.inv.filter((x) => x.id !== i.id); await saveInventory(); return render();
+    }
+
+    // stats
+    case 'stats-basis': S.stats.basis = el.dataset.val; await loadStats(); return render();
+    case 'stats-quick': [S.stats.from, S.stats.to] = statsRange(el.dataset.val); await loadStats(); return render();
+    case 'stats-export': {
+      const q = S.stats;
+      const r = await api('POST', 'stats/export', { from: q.from, to: q.to, basis: q.basis });
+      return toast(`Saved “${r.name}” in the exports folder${r.opened ? ' and opened it' : ''}`);
+    }
+
     // chips
     case 'chip-remove': {
       const key = el.dataset.key, val = el.dataset.val;
@@ -1392,7 +1816,25 @@ async function handleAction(el, e) {
     case 'toggle-pin': return saveCase(c.id, { pinned: !c.pinned });
     case 'toggle-hold': return saveCase(c.id, c.onHold ? { onHold: false } : { onHold: true });
     case 'open-folder': return api('POST', `cases/${c.id}/open-folder`).catch((x) => toast(x.message, true));
-    case 'summary': return api('POST', `cases/${c.id}/open-summary`).then(() => toast('Summary opened in your browser — print or save as PDF from there')).catch((x) => toast(x.message, true));
+    case 'summary': return reportModal();
+    case 'image-add': return imageModal(c.id, el.dataset.dev, null);
+    case 'image-edit': if (e.target.closest('[data-action]') !== el) return; return imageModal(c.id, el.dataset.dev, el.dataset.img);
+    case 'image-remove': {
+      const d = findDev(c, el.dataset.dev), im = d && (d.images || []).find((x) => x.id === el.dataset.img); if (!im) return;
+      const kids = (d.images || []).filter((x) => x.source === im.id);
+      closeModal();
+      if (!(await confirmModal('Remove image?', `Remove <b>${esc(imgName(im))}</b>${im.format ? ' (' + esc(im.format) + ')' : ''} from ${esc(devName(d))}? The removal, with its hashes, is recorded in the case log.${kids.length ? `<br><br>${kids.map((k) => esc(imgName(k))).join(', ')} ${kids.length > 1 ? 'were' : 'was'} made from it and will show as made from an earlier image.` : ''}`, 'Remove', true))) return;
+      if (await saveDevice(c, d.id, { images: d.images.filter((x) => x.id !== im.id), milestones: (d.milestones || []).map((m) => (m.images ? { ...m, images: m.images.filter((x) => x !== im.id) } : m)) })) toast(`${imgName(im)} removed`);
+      return;
+    }
+    case 'ms-edit': return msEditModal(c.id, el.dataset.dev, el.dataset.ms);
+    case 'ms-remove': {
+      const d = findDev(c, el.dataset.dev), m = d && (d.milestones || []).find((x) => x.id === el.dataset.ms); if (!m) return;
+      closeModal();
+      if (!(await confirmModal('Remove history entry?', `Remove “${esc(msText(m, d))}” from ${esc(devName(d))}'s history? The device stays in ${esc(devStageLabel(d))}. The removal is recorded in the case log.${(m.images || []).length ? '<br><br>Its images stay in the device\'s Images list.' : ''}`, 'Remove', true))) return;
+      if (await saveDevice(c, d.id, { milestones: d.milestones.filter((x) => x.id !== m.id) })) toast('Entry removed. The removal is in the case log.');
+      return;
+    }
     case 'add-device': return deviceModal(null);
     case 'dev-expand': if (e.target.closest('[data-action]') !== el) return; S.devOpen = S.devOpen === el.dataset.dev ? null : el.dataset.dev; return render();
     case 'dev-filter': S.devFilter = el.dataset.val; return render();
@@ -1458,14 +1900,24 @@ function commitDevField(el) {
   if ((d[el.dataset.devfield] || '') !== v) saveDevice(c, d.id, { [el.dataset.devfield]: v });
 }
 // device dialog: lock state only for phones/tablets; encryption type only when encrypted
+// device dialog: "how was access gained" only for locked phones / encrypted media
+function syncAccessFields() {
+  const g = (n) => { const x = $(`#modalRoot [name="${n}"]`); return x ? x.value : ''; };
+  const show = needsAccess(g('type'), $('#modalRoot [data-lockfield]')?.hidden ? '' : g('lockState'), g('encryption'));
+  $$('#modalRoot [data-accfield]').forEach((f) => { f.hidden = !show; });
+}
 document.addEventListener('input', (e) => {
   const el = e.target; if (!el.closest || !el.closest('#modalRoot')) return;
-  if (el.name === 'type') { const f = $('#modalRoot [data-lockfield]'); if (f) f.hidden = !isMobile(el.value); }
+  if (el.name === 'type') { const f = $('#modalRoot [data-lockfield]'); if (f) f.hidden = !isMobile(el.value); syncAccessFields(); }
 });
 document.addEventListener('change', (e) => {
   const el = e.target; if (!el.closest || !el.closest('#modalRoot')) return;
   if (el.name === 'encryption') { const f = $('#modalRoot [data-encfield]'); if (f) { f.hidden = !isEncrypted(el.value); if (!f.hidden) f.querySelector('input').focus(); } }
   if (el.name === 'type') { const f = $('#modalRoot [data-lockfield]'); if (f) f.hidden = !isMobile(el.value); }
+  if (['type', 'lockState', 'encryption'].includes(el.name)) syncAccessFields();
+  // tool pickers: "Other — type it in…" opens the name / version / maker boxes
+  const tp = el.closest('[data-tp]');
+  if (tp && el.tagName === 'SELECT') { const o = tp.querySelector('.tp-other'); o.hidden = el.value !== '__other'; if (!o.hidden) o.querySelector('input').focus(); }
 });
 document.addEventListener('focusout', (e) => { if (e.target.type === 'date') { if (e.target.dataset.devfield) commitDevField(e.target); else commitField(e.target); } });
 document.addEventListener('input', (e) => { if (e.target.dataset && e.target.dataset.devq !== undefined) { S.devQ = e.target.value; render(); } });
@@ -1475,13 +1927,26 @@ document.addEventListener('change', (e) => {
   if (el.dataset.devfield && !(el.type === 'date' && document.activeElement === el)) commitDevField(el);
   if (el.dataset.devstage !== undefined && S.current) { const d = findDev(S.current, el.dataset.dev); if (d) moveDevice(S.current, d, el.value); }
   if (el.dataset.change === 'list-stage') { S.list.stage = el.value; render(); }
+  if (el.dataset.setting) {
+    const key = el.dataset.setting, vals = [...new Set(el.value.split('\n').map((x) => x.trim()).filter(Boolean))];
+    if (vals.join('\n') !== (S.settings[key] || []).join('\n')) saveSettingsPatch({ [key]: vals }).catch((x) => toast(`Not saved — ${x.message}`, true));
+  }
+  if (el.dataset.settingS) {
+    const key = el.dataset.settingS, v = el.value.trim();
+    if (v !== (S.settings[key] || '')) saveSettingsPatch({ [key]: v }).then(() => { $('#brandSub').textContent = S.settings.unit || 'Digital Forensics'; }).catch((x) => toast(`Not saved — ${x.message}`, true));
+  }
+  if (el.dataset.inv) {
+    const i = (S.inv || []).find((x) => x.id === el.dataset.inv);
+    if (i) { i[el.dataset.invf] = el.value; if ((i.name || '').trim()) saveInventory().then((ok) => ok && toast('Inventory saved')); }
+  }
+  if (el.dataset.stats && S.stats) { S.stats[el.dataset.stats] = el.value; loadStats().then(render); }
 });
 document.addEventListener('keydown', (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.field && el.tagName === 'INPUT' && e.key === 'Enter') { el.blur(); return; }
   // chips: Enter or comma adds
   const chips = el.closest && el.closest('[data-chips]');
-  if (chips && el.tagName === 'INPUT' && (e.key === 'Enter' || e.key === ',')) {
+  if (chips && el.tagName === 'INPUT' && (e.key === 'Enter' || (e.key === ',' && chips.dataset.chips !== 'suspects'))) {
     e.preventDefault();
     addChip(chips.dataset.chips, el.value, !!el.closest('#modalRoot'));
     el.value = '';
@@ -1515,7 +1980,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset.input === 'archive-q') { S.archiveQ = el.value; render(); }
 });
 function addChip(key, raw, inModal) {
-  const val = raw.replace(/,$/, '').trim(); if (!val) return;
+  const val = (key === 'suspects' ? raw : raw.replace(/,$/, '')).trim(); if (!val) return;
   if (inModal) {
     const arr = S.modal.state[key] || (S.modal.state[key] = []);
     if (!arr.includes(val)) arr.push(val);
@@ -1531,7 +1996,7 @@ document.addEventListener('submit', async (e) => {
   const form = e.target;
   const kind = form.dataset.form;
   try {
-    if (kind === 'modal' && S.modal && S.modal.onSubmit) return await S.modal.onSubmit(new FormData(form), e.submitter && e.submitter.name === 'again');
+    if (kind === 'modal' && S.modal && S.modal.onSubmit) return await S.modal.onSubmit(new FormData(form), e.submitter && e.submitter.name === 'again', e.submitter);
     if (kind === 'add-task' && S.current) {
       const fd = new FormData(form);
       const text = (fd.get('text') || '').trim(); if (!text) return;
@@ -1598,7 +2063,9 @@ $('#globalSearch').addEventListener('blur', () => setTimeout(() => { $('#searchR
   localStorage.removeItem('theme'); // dark only
   Plexus.start();
   window.addEventListener('hashchange', onRoute);
+  if (S.meta.settingsWarning) toast(S.meta.settingsWarning, true);
   // refresh when returning to the tab (e.g. after editing files elsewhere) and at midnight-ish for countdowns
   window.addEventListener('focus', async () => { if (!S.modal && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) { await refreshLists(); if (S.route.name !== 'case' && S.route.name !== 'archived') render(); } });
-  onRoute();
+  await onRoute();
+  if (!S.settings.setupDone) setupModal(); // first run: whose installation is this
 })();

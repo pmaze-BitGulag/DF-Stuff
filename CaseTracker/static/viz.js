@@ -634,6 +634,7 @@ const Sphere = {
       if ((a.agency && a.agency === b.agency) || (a.caseAgent && a.caseAgent === b.caseAgent)) this.links.push([this.nodes[i], this.nodes[j], (hashStr(a.id + b.id) % 1000) / 1000]);
     }
     if (this.selId && !this.nodes.some((n) => n.c.id === this.selId)) this.selId = null;
+    this.frame = Sphere.frame.bind(this); this.last = performance.now(); // ready before the first resize can kick() a frame (animations off)
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -712,9 +713,8 @@ const Sphere = {
       });
     }
     if (this.selId) this.showPanel(this.nodes.find((n) => n.c.id === this.selId).c, true);
-    this.frame = this.frame.bind(this);
     this.last = performance.now();
-    this.raf = requestAnimationFrame(this.frame);
+    if (!this.raf) this.raf = requestAnimationFrame(this.frame);
   },
   flyDist(d) { this.target = { ...(this.target || {}), dist: Math.max(0.35, Math.min(7, d)) }; this.kick(); },
   reset() { this.selId = null; this.hidePanel(); this.target = { yaw: this.yaw, pitch: this.HOME.pitch, dist: this.HOME.dist, cxOff: 0 }; this.vYaw = this.vPitch = 0; this.kick(); },

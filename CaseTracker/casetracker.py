@@ -29,12 +29,14 @@ import sys
 import threading
 import webbrowser
 import zipfile
+
+import report  # case reference output (HTML / PDF / Word)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "DF Case Tracker"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 APP_DIR = Path(__file__).resolve().parent
 # When packaged with PyInstaller the UI files are unpacked to sys._MEIPASS.
 STATIC = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "static"
@@ -76,7 +78,7 @@ STAGES = [
 ]
 STAGE_KEYS = [x["key"] for x in STAGES]
 RELEASED = "released"
-SCHEMA = 2
+SCHEMA = 3   # 2 = per-device stages (1.4), 3 = image records / access / suspects (1.6)
 PRIORITIES = [
     {"key": "critical", "label": "Critical"},
     {"key": "high", "label": "High"},
@@ -89,21 +91,63 @@ OLD_STATUS_STAGE = {"received": "intake", "acquiring": "acquisition", "acquired"
                     "returned": RELEASED}
 LEGAL_TYPES = ["Search Warrant", "Consent", "Subpoena", "Court Order", "Probation/Parole", "Exigent", "Other"]
 ACQ_TYPES = ["Full File System", "Physical", "Logical", "Advanced Logical", "Cloud / Account",
-             "Chip-off / ISP / JTAG", "E01 Image", "Raw (dd) Image", "Targeted / Triage", "Live / RAM", "Other"]
+             "Chip-off / ISP / JTAG", "Targeted / Triage", "Live / RAM", "Image conversion / copy", "Other"]
 LOCK_STATES = ["Unknown", "Unlocked / Passcode known", "Locked - BFU", "Locked - AFU", "Not applicable"]  # phones / tablets
 ENC_STATES = ["Unknown", "Not encrypted", "Encrypted – key known", "Encrypted – no key", "Partially encrypted"]
 
+# Lab inventory. Each record that uses a tool keeps a copy of its name / maker / version as it was that day,
+# so updating a version (or retiring a tool) here never rewrites an old case.
+INV_KINDS = {"software": "Software", "writeblocker": "Write blocker", "imager": "Imager (hardware)"}
+KNOWN_MAKERS = {
+    "Cellebrite UFED": "Cellebrite", "Cellebrite Physical Analyzer": "Cellebrite", "Cellebrite Inseyets": "Cellebrite",
+    "Cellebrite Premium": "Cellebrite", "GrayKey": "Magnet Forensics", "Magnet AXIOM": "Magnet Forensics",
+    "Magnet Verakey": "Magnet Forensics", "Oxygen Forensic Detective": "Oxygen Forensics", "MSAB XRY": "MSAB",
+    "Belkasoft X": "Belkasoft", "X-Ways Forensics": "X-Ways Software Technology", "FTK Imager": "Exterro",
+    "FTK": "Exterro", "EnCase": "OpenText", "Autopsy": "Sleuth Kit Labs", "KAPE": "Kroll",
+    "Arsenal Image Mounter": "Arsenal Recon", "Passware Kit": "Passware", "Hashcat": "hashcat (open source)",
+    "Elcomsoft iOS Forensic Toolkit": "ElcomSoft", "Tableau Write Blocker": "OpenText", "Griffeye Analyze DI": "Griffeye",
+}
+DEFAULT_SOFTWARE = ["Cellebrite UFED", "Cellebrite Physical Analyzer", "Cellebrite Inseyets", "Cellebrite Premium",
+                    "GrayKey", "Magnet AXIOM", "Magnet Verakey", "Oxygen Forensic Detective", "MSAB XRY",
+                    "Belkasoft X", "X-Ways Forensics", "FTK Imager", "FTK", "EnCase", "Autopsy", "KAPE",
+                    "Arsenal Image Mounter", "Passware Kit", "Hashcat", "Elcomsoft iOS Forensic Toolkit", "Griffeye Analyze DI"]
+DEFAULT_HARDWARE = [("writeblocker", "Tableau T35u", "OpenText"), ("writeblocker", "Tableau T8u", "OpenText"),
+                    ("writeblocker", "WiebeTech Forensic UltraDock", "CRU"),
+                    ("imager", "Tableau TX1", "OpenText"), ("imager", "Logicube Falcon-NEO2", "Logicube")]
+
+
+def inv_item(kind, name, maker="", version=""):
+    return {"id": "t" + secrets.token_hex(4), "kind": kind, "name": name, "maker": maker, "version": version, "retired": False}
+
+
+def default_inventory(names=None):
+    inv = []
+    for n in (names if names is not None else DEFAULT_SOFTWARE):
+        kind = "writeblocker" if re.search(r"write.?block", n, re.I) else "software"
+        inv.append(inv_item(kind, n, KNOWN_MAKERS.get(n, "")))
+    have = {i["name"].lower() for i in inv}
+    inv += [inv_item(k, n, m) for k, n, m in DEFAULT_HARDWARE if n.lower() not in have]
+    return inv
+
+
 DEFAULT_SETTINGS = {
     "examiner": "",
+    "examinerId": "",        # badge / employee ID, printed with the name on log entries and reports
+    "setupDone": False,      # first launch asks who this installation belongs to
     "leadNumber": "local",   # which case number leads everywhere: "local" or "agency"
     "unit": "",
-    "tools": [
-        "Cellebrite UFED", "Cellebrite Physical Analyzer", "Cellebrite Inseyets", "Cellebrite Premium",
-        "GrayKey", "Magnet AXIOM", "Magnet Verakey", "Oxygen Forensic Detective", "MSAB XRY",
-        "Belkasoft X", "X-Ways Forensics", "FTK Imager", "FTK", "EnCase", "Autopsy", "KAPE",
-        "Arsenal Image Mounter", "Passware Kit", "Hashcat", "Elcomsoft iOS Forensic Toolkit",
-        "Tableau Write Blocker", "Griffeye Analyze DI",
-    ],
+    "inventory": [],         # filled on first run (see migrate_settings)
+    "hashAlgos": ["MD5", "SHA-1", "SHA-256", "SHA-512"],
+    "acqTypes": ACQ_TYPES,
+    "imageFormats": ["Raw / DD", "E01", "Ex01", "AFF4", "DMG", "VHD / VHDX", "AD1 (logical)", "L01 / Lx01 (logical)",
+                     "ZIP (full file system)", "TAR", "UFD / UFDR (Cellebrite)", "Other"],
+    "accessMethods": ["Not locked / not encrypted", "Passcode / password provided", "Passcode brute-forced",
+                      "Password cracked (dictionary / brute force)", "Recovery key / key file located",
+                      "BFU extraction only (partial data)", "Exploit / bypass", "Chip-off / ISP", "Access not gained", "Other"],
+    "offenses": ["Child exploitation / CSAM", "Homicide / death investigation", "Narcotics", "Fraud / financial crime",
+                 "Burglary / theft", "Robbery", "Sexual assault", "Assault / domestic violence", "Human trafficking",
+                 "Missing person", "Threats / harassment / stalking", "Cybercrime / intrusion", "Weapons", "Other"],
+    "jurisdictions": [],
     "deviceTypes": ["Mobile Phone", "Tablet", "Laptop", "Desktop", "External HDD/SSD", "USB Flash Drive",
                     "SD / Memory Card", "Gaming Console", "Smartwatch / Wearable", "DVR / NVR", "Vehicle",
                     "Drone", "Cloud Account", "Optical Media", "Other"],
@@ -123,6 +167,7 @@ FIELD_LABELS = {
     "agencyCaseNo": "Agency case #", "caseAgent": "Case agent", "agentContact": "Agent contact",
     "offense": "Offense / case type", "priority": "Priority",
     "receivedDate": "Received date", "dueDate": "Due date", "legalAuthority": "Legal authority",
+    "jurisdiction": "Jurisdiction",
     "authorityRef": "Authority reference", "courtDate": "Court date", "labRequestNo": "Lab request #",
 }
 LABELS = {
@@ -145,6 +190,18 @@ def safe_name(s, maxlen=60):
     return s[:maxlen] or "case"
 
 
+def free_dest(path: Path) -> Path:
+    """A folder name that isn't taken yet (…_2, …_3), so moving a case never lands inside or on top of another."""
+    if not path.exists():
+        return path
+    head, sep, cid = path.name.rpartition("__")  # keep "__<case id>" last: that's how archived cases are found
+    for n in range(2, 1000):
+        alt = path.with_name(f"{head}_{n}{sep}{cid}" if sep else f"{path.name}_{n}")
+        if not alt.exists():
+            return alt
+    raise ApiError(409, f"Too many folders named {path.name}. Tidy the folder and try again.")
+
+
 def write_json(path: Path, obj):
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -154,35 +211,71 @@ def write_json(path: Path, obj):
     os.replace(tmp, path)
 
 
+class BadFile(Exception):
+    """A JSON file exists but can't be parsed (truncated by a crash, a sync tool, a hand edit…)."""
+
+
 def read_json(path: Path, default=None):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
         return default
+    except (ValueError, UnicodeDecodeError) as ex:  # JSONDecodeError is a ValueError
+        raise BadFile(f"{path.name} in {path.parent} is damaged and can't be read ({type(ex).__name__})")
+
+
+SETTINGS_WARNING = None
+
+
+def load_settings():
+    """Settings merged over the defaults. A damaged settings file is set aside (never overwritten)."""
+    global SETTINGS_WARNING
+    try:
+        s = read_json(SETTINGS_FILE, {}) or {}
+    except BadFile:
+        aside = SETTINGS_FILE.with_name(f"settings.damaged-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
+        try:
+            os.replace(SETTINGS_FILE, aside)
+            SETTINGS_WARNING = f"Your settings file was damaged. It was set aside as {aside.name} and the defaults are in use."
+        except OSError:
+            SETTINGS_WARNING = "Your settings file is damaged; the defaults are in use."
+        s = {}
+    merged = dict(DEFAULT_SETTINGS)
+    merged.update(s)
+    return merged
 
 
 def ensure_dirs():
     for d in (ACTIVE, ARCHIVE, TRASH):
         d.mkdir(parents=True, exist_ok=True)
     if not SETTINGS_FILE.exists():
-        write_json(SETTINGS_FILE, DEFAULT_SETTINGS)
+        write_json(SETTINGS_FILE, {**DEFAULT_SETTINGS, "inventory": default_inventory()})
+    migrate_settings()
 
 
-def load_settings():
-    s = read_json(SETTINGS_FILE, {}) or {}
-    merged = dict(DEFAULT_SETTINGS)
-    merged.update(s)
-    return merged
+def migrate_settings():
+    """1.6: turn the old plain tool list into the inventory (name / maker / version), once."""
+    try:
+        s = read_json(SETTINGS_FILE, {}) or {}
+    except BadFile:
+        return
+    if s.get("inventory"):
+        return
+    old = s.get("tools")
+    s["inventory"] = default_inventory(old if isinstance(old, list) and old else None)
+    write_json(SETTINGS_FILE, s)
 
 
 def append_log(case_dir: Path, text, kind="system"):
     entry = {"ts": now_iso(), "type": kind, "text": text}
-    examiner = load_settings().get("examiner")
-    if examiner:
-        entry["by"] = examiner
+    st = load_settings()
+    if st.get("examiner"):
+        entry["by"] = st["examiner"] + (f" (ID {st['examinerId']})" if st.get("examinerId") else "")
     with open(case_dir / "log.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return entry
 
 
@@ -221,10 +314,17 @@ def list_cases(root: Path):
     if not root.exists():
         return out
     for d in sorted(root.iterdir()):
-        c = read_json(d / "case.json") if d.is_dir() else None
+        try:
+            c = read_json(d / "case.json") if d.is_dir() else None
+        except BadFile as ex:
+            cid = d.name.split("__")[-1]
+            c = {"id": cid if ID_RE.match(cid) else d.name, "title": "⚠ Damaged case file", "localCaseNo": d.name,
+                 "priority": "low", "stage": "intake", "devices": [], "tags": [], "tasks": [], "receivedDate": "",
+                 "dueDate": "", "_damaged": str(ex), "_folder": str(d)}
+            out.append(c)
+            continue
         if c:
-            if root == ACTIVE:
-                c = migrate_case(d, c)
+            c = migrate_case(d, c, persist=(root == ACTIVE))
             c["_folder"] = str(d)
             out.append(c)
     return out
@@ -236,7 +336,7 @@ def new_case_record(data):
         "id": cid, "title": "", "localCaseNo": "", "agency": "", "agencyCaseNo": "", "labRequestNo": "",
         "caseAgent": "", "agentContact": "", "offense": "", "priority": "medium", "stage": "intake",
         "receivedDate": today(), "dueDate": "", "legalAuthority": "", "authorityRef": "",
-        "courtDate": "", "tags": [], "tools": [], "notes": "",
+        "courtDate": "", "tags": [], "tools": [], "notes": "", "suspects": [], "jurisdiction": "",
         "devices": [], "tasks": [], "pinned": False, "onHold": False, "holdReason": "",
         "created": now_iso(), "updated": now_iso(), "archivedAt": None, "schema": SCHEMA,
     }
@@ -268,10 +368,70 @@ def case_stage(c):
     return min(working, key=STAGE_KEYS.index)
 
 
-def migrate_case(case_dir: Path, c):
-    """One-time upgrade of a pre-1.4 case to per-device stages. Idempotent."""
-    if (c.get("schema") or 0) >= SCHEMA:
+def migrate_case(case_dir: Path, c, persist=True):
+    """One-time upgrade of older cases. Idempotent. persist=False upgrades in memory only (archived,
+    read-only cases are shown in the new layout without touching their files)."""
+    ver = c.get("schema") or 0
+    if ver >= SCHEMA:
         return c
+    if ver < 2:
+        migrate_v2(case_dir, c, persist)
+    if ver < 3:
+        moved = False
+        for d in c.get("devices") or []:
+            moved = migrate_device_v3(d) or moved
+        c.setdefault("suspects", [])
+        c.setdefault("jurisdiction", "")
+        if moved and persist:
+            append_log(case_dir, "Updated to the v1.6 format: each device's acquisition details (tool, method, hash) "
+                                 "are now kept as image records. No values were changed.")
+    c["stage"] = case_stage(c)
+    c["schema"] = SCHEMA
+    if persist:
+        write_json(case_dir / "case.json", c)
+    return c
+
+
+def new_image(n, **kw):
+    im = {"id": "i" + secrets.token_hex(4), "n": n, "source": "device", "method": "", "format": "", "tool": None,
+          "writeBlocker": None, "hashes": [], "verified": False, "file": "", "size": "", "sizeUnit": "GB", "at": "", "note": ""}
+    im.update(kw)
+    return im
+
+
+def migrate_device_v3(d):
+    """Acquisition milestones / device hash + acquisition fields -> image records; tool names -> tool records."""
+    d.setdefault("access", "")
+    d.setdefault("accessNote", "")
+    if "images" in d:
+        return False
+    imgs = []
+    for m in d.get("milestones") or []:
+        if m.get("stage") == "acquisition" and (m.get("tool") or m.get("acq") or m.get("hash")):
+            h = (m.get("hash") or "").strip()
+            im = new_image(len(imgs) + 1, method=m.get("acq") or "", at=m.get("at") or "",
+                           tool=tool_snap(m["tool"]) if m.get("tool") else None,
+                           hashes=[{"algo": guess_algo(h), "value": h}] if h else [])
+            imgs.append(im)
+            m["images"] = [im["id"]]
+            for k in ("tool", "acq", "hash"):
+                m.pop(k, None)
+        elif m.get("tool"):
+            m["tools"] = [tool_snap(m.pop("tool"))]
+    h = (d.pop("hash", "") or "").strip()
+    acq = d.pop("acquisition", "") or ""
+    if h and not any(x["value"].lower() == h.lower() for im in imgs for x in im["hashes"]):
+        if imgs:
+            imgs[-1]["hashes"].append({"algo": guess_algo(h), "value": h})
+        else:
+            imgs.append(new_image(1, method=acq, hashes=[{"algo": guess_algo(h), "value": h}]))
+    elif acq and not imgs:
+        imgs.append(new_image(1, method=acq))
+    d["images"] = imgs
+    return bool(imgs)
+
+
+def migrate_v2(case_dir, c, persist):
     for d in c.get("devices") or []:
         if "stage" not in d:
             old = d.get("status") or "received"
@@ -282,14 +442,10 @@ def migrate_case(case_dir: Path, c):
         d.pop("status", None)
         d.setdefault("milestones", [])
     tasks = c.get("tasks") or []
-    if tasks:
+    if tasks and persist:
         lines = [("☑ " if t.get("done") else "☐ ") + (t.get("text") or "") for t in tasks]
         append_log(case_dir, "Case checklist retired (v1.4 – work is now tracked per device). It read:\n" + "\n".join(lines))
-    c["tasks"] = []
-    c["stage"] = case_stage(c)
-    c["schema"] = SCHEMA
-    write_json(case_dir / "case.json", c)
-    return c
+        c["tasks"] = []
 
 
 def fmt_val(field, v):
@@ -310,18 +466,104 @@ def fmt_at(at):
     return (at or "").replace("T", " ")[:16]
 
 
-def milestone_text(dl, m):
+VERB = {"intake": "work started", "acquisition": "imaged", "processing": "processed", "analysis": "analyzed",
+        "reporting": "report / data provided", "return": "returned", "move": "moved"}
+HASH_LEN = {"MD5": 32, "SHA-1": 40, "SHA-256": 64, "SHA-512": 128}
+
+
+def guess_algo(h):
+    """Label a bare hash by its length (old records only — new ones are entered with their algorithm)."""
+    h = (h or "").strip()
+    return {32: "MD5", 40: "SHA-1", 64: "SHA-256", 128: "SHA-512"}.get(len(h), "") if re.fullmatch(r"[0-9a-fA-F]+", h) else ""
+
+
+def tool_snap(name):
+    """A tool record from an old plain tool name."""
+    kind = "writeblocker" if re.search(r"write.?block", name or "", re.I) else "software"
+    return {"name": name, "maker": KNOWN_MAKERS.get(name, ""), "version": "", "kind": kind}
+
+
+def tool_text(t):
+    """'Magnet AXIOM 8.4.1 (Magnet Forensics)'"""
+    if not t:
+        return ""
+    if isinstance(t, str):
+        return t
+    txt = " ".join(x for x in (t.get("name"), t.get("version")) if x)
+    return txt + (f" ({t['maker']})" if t.get("maker") else "")
+
+
+def hashes_text(hs):
+    return ", ".join(f"{h.get('algo') or 'Hash'} {h.get('value')}" for h in hs or [] if h.get("value"))
+
+
+def size_gb(im):
+    try:
+        v = float(im.get("size") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v * {"MB": 1 / 1024, "GB": 1, "TB": 1024}.get(im.get("sizeUnit") or "GB", 1)
+
+
+def size_text(im):
+    return f"{im['size']} {im.get('sizeUnit') or 'GB'}" if im.get("size") not in (None, "") else ""
+
+
+def image_name(im):
+    return f"Image {im.get('n') or '?'}"
+
+
+def image_source(im, dev):
+    src = (im or {}).get("source") or "device"
+    if src == "device":
+        return ""
+    p = next((x for x in dev.get("images") or [] if x.get("id") == src), None)
+    return f"from {image_name(p)}" if p else "from an earlier image"
+
+
+def image_text(im, dev, same_at=""):
+    head = image_name(im) + (f" ({image_source(im, dev)})" if image_source(im, dev) else "")
+    bits = [tool_text(im.get("tool")), im.get("method"), im.get("format"),
+            ("write blocker " + tool_text(im.get("writeBlocker"))) if im.get("writeBlocker") else "",
+            size_text(im), ("file " + im["file"]) if im.get("file") else "", hashes_text(im.get("hashes")),
+            "verified" if im.get("verified") else ""]
+    txt = head + ": " + (", ".join(b for b in bits if b) or "no details yet")
+    if im.get("note"):
+        txt += f". {im['note']}"
+    if im.get("at") and im["at"][:16] != (same_at or "")[:16]:  # no second timestamp when it matches the entry's
+        txt += f" [{fmt_at(im['at'])}]"
+    return txt
+
+
+def ms_tools_text(m):
+    ts = [tool_text(t) for t in m.get("tools") or []] or ([m["tool"]] if m.get("tool") else [])
+    return ", ".join(t for t in ts if t)
+
+
+def ms_label(m):
+    if m.get("stage") == "return" and m.get("method") == "booked":
+        return "booked into property"
+    return VERB.get(m.get("stage"), "entry")
+
+
+def milestone_text(dl, m, dev=None, brief=False):
+    """One readable line for a history entry. brief=True names the images instead of repeating their
+    details (the case reference prints each image in full just above the history)."""
     st, extra = m.get("stage"), []
     if st == "intake":
         head = f"{dl}: work started"
     elif st == "acquisition":
         head = f"{dl}: imaged"
-        extra = [m.get("tool"), m.get("acq"), ("hash " + m["hash"]) if m.get("hash") else ""]
-    elif st == "processing":
-        head = f"{dl}: processed"
-        extra = [m.get("tool")]
-    elif st == "analysis":
-        head = f"{dl}: analyzed"
+        imgs = [x for x in (dev or {}).get("images") or [] if x.get("id") in (m.get("images") or [])]
+        if imgs and brief:
+            extra = [" and ".join(image_name(x) + (f", {x['format']}" if x.get("format") else "") for x in imgs) + "; details above"]
+        elif imgs:
+            extra = [" | ".join(image_text(x, dev, m.get("at")) for x in imgs)]
+        else:  # pre-1.6 record
+            extra = [ms_tools_text(m), m.get("acq"), ("hash " + m["hash"]) if m.get("hash") else ""]
+    elif st in ("processing", "analysis"):
+        head = f"{dl}: {VERB[st]}"
+        extra = [ms_tools_text(m)]
     elif st == "reporting":
         head = f"{dl}: report / data provided" + (f" to {m['to']}" if m.get("to") else "")
     elif st == "return":
@@ -347,12 +589,52 @@ def enc_text(d):
     return st + (f" ({d['encType']})" if d.get("encType") and st != "Not encrypted" else "")
 
 
+def access_text(d):
+    return " – ".join(x for x in (d.get("access"), d.get("accessNote")) if x)
+
+
+def _changes(pairs):
+    return [f"{label}: {a or '(blank)'} → {b or '(blank)'}" for label, a, b in pairs if (a or "") != (b or "")]
+
+
+def ms_changes(o, n):
+    to_label = "Moved to" if o.get("stage") == "move" else "Recipient / property"
+    fmt_to = (lambda m: LABELS["stage"].get(m.get("to"), m.get("to"))) if o.get("stage") == "move" else (lambda m: m.get("to"))
+    return _changes([("Date/time", fmt_at(o.get("at")), fmt_at(n.get("at"))), ("Tools", ms_tools_text(o), ms_tools_text(n)),
+                     (to_label, fmt_to(o), fmt_to(n)), ("Method", o.get("method"), n.get("method")),
+                     ("Note", o.get("note"), n.get("note"))])
+
+
+def image_changes(o, n, dev_o, dev_n):
+    out = _changes([
+        ("Source", image_source(o, dev_o) or "device", image_source(n, dev_n) or "device"),
+        ("Tool", tool_text(o.get("tool")), tool_text(n.get("tool"))),
+        ("Write blocker", tool_text(o.get("writeBlocker")), tool_text(n.get("writeBlocker"))),
+        ("Method", o.get("method"), n.get("method")), ("Format", o.get("format"), n.get("format")),
+        ("File / location", o.get("file"), n.get("file")), ("Size", size_text(o), size_text(n)),
+        ("Date/time", fmt_at(o.get("at")), fmt_at(n.get("at"))),
+        ("Verified", "yes" if o.get("verified") else "no", "yes" if n.get("verified") else "no"),
+        ("Note", o.get("note"), n.get("note"))])
+    key = lambda h: f"{h.get('algo') or 'Hash'} {h.get('value')}"  # noqa: E731
+    oh, nh = [key(h) for h in o.get("hashes") or [] if h.get("value")], [key(h) for h in n.get("hashes") or [] if h.get("value")]
+    out += [f"hash removed: {h}" for h in oh if h not in nh] + [f"hash added: {h}" for h in nh if h not in oh]
+    return out
+
+
+DEV_FIELDS = {"item": "Item #", "type": "Type", "makeModel": "Make/model", "serial": "Serial/IMEI",
+              "owner": "Owner/source", "lockState": "Lock state", "storage": "Capacity",
+              "acquisition": "Acquisition", "hash": "Hash"}  # the last two only exist on pre-1.6 records
+
+
 def diff_case(old, new):
-    """Plain, milestone-level entries for the case log (no bench/priority/to-do chatter)."""
+    """Plain, milestone-level entries for the case log (no bench / device priority / to-do chatter).
+    Anything that changes a recorded fact is logged with its old and new value."""
     msgs = []
     for f, label in FIELD_LABELS.items():
         if (old.get(f) or "") != (new.get(f) or ""):
             msgs.append(f"{label}: {fmt_val(f, old.get(f))} → {fmt_val(f, new.get(f))}")
+    os_, ns_ = old.get("suspects") or [], new.get("suspects") or []
+    msgs += [f"Suspect added: {x}" for x in ns_ if x not in os_] + [f"Suspect removed: {x}" for x in os_ if x not in ns_]
     if bool(old.get("onHold")) != bool(new.get("onHold")):
         if new.get("onHold"):
             msgs.append("Placed ON HOLD" + (f": {new.get('holdReason')}" if new.get("holdReason") else ""))
@@ -363,126 +645,376 @@ def diff_case(old, new):
 
     od = {d["id"]: d for d in old.get("devices") or [] if "id" in d}
     nd = {d["id"]: d for d in new.get("devices") or [] if "id" in d}
-    dev_fields = {"item": "Item #", "type": "Type", "makeModel": "Make/model", "serial": "Serial/IMEI",
-                  "owner": "Owner/source", "lockState": "Lock state", "encryption": "Encryption",
-                  "encType": "Encryption type", "acquisition": "Acquisition",
-                  "hash": "Hash", "storage": "Capacity"}
     for did, d in nd.items():
         dl = device_label(d)
         if did not in od:
             msgs.append(f"Device added: {dl}" + (f" (S/N {d['serial']})" if d.get("serial") else "")
                         + (f" — {enc_text(d)}" if enc_text(d) else "")
+                        + (f" — access: {access_text(d)}" if access_text(d) else "")
                         + (" — not requested for exam" if d.get("notRequested") else ""))
             for m in d.get("milestones") or []:
-                msgs.append(milestone_text(dl, m))
+                msgs.append(milestone_text(dl, m, d))
+            covered = {i for m in d.get("milestones") or [] for i in m.get("images") or []}
+            msgs += [f"{dl}: {image_text(im, d)} added" for im in d.get("images") or [] if im.get("id") not in covered]
             continue
         o = od[did]
-        seen = {m.get("id") for m in o.get("milestones") or []}
-        added = [m for m in d.get("milestones") or [] if m.get("id") not in seen]
-        for m in added:
-            msgs.append(milestone_text(dl, m))
+        # details first, old -> new, so a corrected serial / make leaves a trail
+        ch = _changes([(label, o.get(f), d.get(f)) for f, label in DEV_FIELDS.items()])
+        if ch:
+            msgs.append(f"{dl}: details changed – " + "; ".join(ch))
+        oms = {m.get("id"): m for m in o.get("milestones") or []}
+        nms = {m.get("id"): m for m in d.get("milestones") or []}
+        added = [m for m in d.get("milestones") or [] if m.get("id") not in oms]
+        msgs += [milestone_text(dl, m, d) for m in added]
+        for mid, om in oms.items():
+            if mid not in nms:
+                msgs.append(f"{dl}: history entry removed – " + milestone_text("", om, o).lstrip(": "))
+            else:
+                ch = ms_changes(om, nms[mid])
+                if ch:
+                    msgs.append(f"{dl}: “{ms_label(om)}” entry corrected – " + "; ".join(ch))
+        covered = {i for m in added for i in m.get("images") or []}
+        oi = {im.get("id"): im for im in o.get("images") or []}
+        ni = {im.get("id"): im for im in d.get("images") or []}
+        for iid, im in ni.items():
+            if iid not in oi:
+                if iid not in covered:
+                    msgs.append(f"{dl}: {image_text(im, d)} added")
+            else:
+                ch = image_changes(oi[iid], im, o, d)
+                if ch:
+                    msgs.append(f"{dl}: {image_name(im)} corrected – " + "; ".join(ch))
+        msgs += [f"{dl}: {image_text(im, o)} removed" for iid, im in oi.items() if iid not in ni]
         if not added and dev_stage(o) != dev_stage(d):
             msgs.append(f"{dl}: moved to {LABELS['stage'].get(dev_stage(d))}")
         if bool(o.get("notRequested")) != bool(d.get("notRequested")):
             msgs.append(f"{dl}: " + ("marked not requested" if d.get("notRequested") else "requested for exam"))
         if enc_text(o) != enc_text(d):
             msgs.append(f"{dl}: encryption – {enc_text(o) or 'unknown'} → {enc_text(d) or 'unknown'}")
-        skip = ({"acquisition", "hash"} if added else set()) | {"encryption", "encType"}
-        changed = [label for f, label in dev_fields.items() if f not in skip and (o.get(f) or "") != (d.get(f) or "")]
-        if changed:
-            msgs.append(f"{dl}: details edited ({', '.join(changed)})")
+        if access_text(o) != access_text(d):
+            msgs.append(f"{dl}: access – {access_text(o) or 'not recorded'} → {access_text(d) or 'not recorded'}")
     for did, d in od.items():
         if did not in nd:
-            msgs.append(f"Device removed: {device_label(d)}")
+            imgs = d.get("images") or []
+            msgs.append(f"Device removed: {device_label(d)}" + (f" (S/N {d['serial']})" if d.get("serial") else "")
+                        + ("".join(f"\n  {image_text(im, d)}" for im in imgs)))
     return msgs
 
 
+def case_tools(c):
+    """Every tool / write blocker used on a case, as text, for the reference sheet and search."""
+    out = list(c.get("tools") or [])
+    for d in c.get("devices") or []:
+        out += d.get("tools") or []
+        for im in d.get("images") or []:
+            out += [tool_text(im.get("tool")), tool_text(im.get("writeBlocker"))]
+        for m in d.get("milestones") or []:
+            out += [tool_text(t) for t in m.get("tools") or []] + ([m["tool"]] if m.get("tool") else [])
+    seen, res = set(), []
+    for t in out:
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            res.append(t)
+    return res
+
+
 def open_in_file_manager(path: Path):
+    """Open a file/folder with its default app. Returns False if the OS couldn't (the caller shows the path)."""
     path = str(path)
     system = platform.system()
-    if system == "Windows":
-        os.startfile(path)  # noqa
-    elif system == "Darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
+    try:
+        if system == "Windows":
+            os.startfile(path)  # noqa
+        elif system == "Darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
 
 
-# ----------------------------------------------------------------------------- summary report
-def render_summary(case, log):
-    e = lambda v: html.escape(str(v or ""))  # noqa: E731
-    settings = load_settings()
+# ----------------------------------------------------------------------------- case reference (PDF / Word / print)
+def examiner_line(st):
+    return (st.get("examiner") or "") + (f" (ID {st['examinerId']})" if st.get("examinerId") else "")
+
+
+def case_number(c):
+    return c.get("localCaseNo") or c.get("agencyCaseNo") or c.get("title") or c.get("id")
+
+
+def case_blocks(case, log, st, notes=True, include_log=True):
+    """The case reference: everything done to each device, in an order that follows a report."""
     status = {"intake": "Not started", "done": "Complete"}.get(case.get("stage"), "In progress")
-    prio = LABELS["priority"].get(case.get("priority"), case.get("priority"))
-    rows = [
-        ("Local case #", case.get("localCaseNo")), ("Outside agency", case.get("agency")),
-        ("Agency case #", case.get("agencyCaseNo")), ("Lab request #", case.get("labRequestNo")),
-        ("Case agent", case.get("caseAgent")), ("Agent contact", case.get("agentContact")),
-        ("Offense / type", case.get("offense")), ("Priority", prio), ("Status", status),
-        ("On hold", ("Yes — " + (case.get("holdReason") or "")) if case.get("onHold") else ""),
-        ("Disposition", case.get("disposition")),
-        ("Received", case.get("receivedDate")), ("Due", case.get("dueDate")),
-        ("Legal authority", " – ".join(x for x in (case.get("legalAuthority"), case.get("authorityRef")) if x)),
-        ("Court date", case.get("courtDate")),
-        ("Tags", ", ".join(case.get("tags") or [])),
-        ("Created", case.get("created")), ("Archived", case.get("archivedAt")),
-    ]
-    info = "".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows if v)
-    all_tools = sorted(set(case.get("tools") or []) | {t for d in case.get("devices") or [] for t in d.get("tools") or []})
+    if case.get("archivedAt"):
+        status = "Closed " + case["archivedAt"][:10]
+    elif case.get("onHold"):
+        status += " — ON HOLD" + (f": {case['holdReason']}" if case.get("holdReason") else "")
+    sub = " · ".join(x for x in (case.get("title"), case.get("agency") and f"{case['agency']} {case.get('agencyCaseNo') or ''}".strip()) if x)
+    B = [("title", f"Case Reference — {case_number(case)}", sub),
+         ("byline", [f"Examiner: {examiner_line(st) or '—'}" + (f" · {st['unit']}" if st.get("unit") else ""),
+                     f"Prepared {fmt_at(now_iso())} from DF Case Tracker {VERSION} records · status: {status}"])]
+    B.append(("h1", "Case information"))
+    B.append(("kv", [
+        ("Local case #", case.get("localCaseNo"), False), ("Lab request #", case.get("labRequestNo"), False),
+        ("Outside agency", case.get("agency"), False), ("Agency case #", case.get("agencyCaseNo"), False),
+        ("Case agent", " – ".join(x for x in (case.get("caseAgent"), case.get("agentContact")) if x), False),
+        ("Offense", case.get("offense"), False), ("Jurisdiction", case.get("jurisdiction"), False),
+        ("Suspect(s)", "; ".join(case.get("suspects") or []), False),
+        ("Legal authority", " – ".join(x for x in (case.get("legalAuthority"), case.get("authorityRef")) if x), False),
+        ("Received", case.get("receivedDate"), False), ("Due", case.get("dueDate"), False),
+        ("Court date", case.get("courtDate"), False), ("Disposition", case.get("disposition"), False),
+        ("Tags", ", ".join(case.get("tags") or []), False)]))
 
-    def dev_rows(d):
-        st = "Not requested" if d.get("notRequested") else LABELS["stage"].get(dev_stage(d), dev_stage(d))
-        out = (f"<tr><td>{e(d.get('item'))}</td><td>{e(d.get('type'))}</td><td>{e(d.get('makeModel'))}</td>"
-               f"<td>{e(d.get('serial'))}</td><td>{e(st)}</td>"
-               f"<td>{e(d.get('acquisition'))}</td><td>{e(', '.join(d.get('tools') or []))}</td>"
-               f"<td class='mono'>{e(d.get('hash'))}</td></tr>")
+    devs = case.get("devices") or []
+    req = [d for d in devs if not d.get("notRequested")]
+    nreq = [d for d in devs if d.get("notRequested")]
+    def dstatus(d):
+        return "Not requested" if d.get("notRequested") else LABELS["stage"].get(dev_stage(d), dev_stage(d))
+    if devs:
+        B.append(("h1", f"Devices ({len(req)} examined" + (f", {len(nreq)} not requested" if nreq else "") + ")"))
+        B.append(("table", ["Item", "Device", "Serial / IMEI", "Status", "Access", "Images"],
+                  [[d.get("item") or "", " – ".join(x for x in (d.get("type"), d.get("makeModel")) if x), d.get("serial") or "",
+                    dstatus(d), access_text(d) or ("—" if not (is_locked(d) or is_encrypted(d)) else "not recorded"),
+                    str(len(d.get("images") or []) or "")] for d in req + nreq],
+                  {"widths": [.07, .30, .2, .13, .22, .08], "mono": {2}}))
+
+    # tools: every distinct tool record used anywhere in the case, with its version and maker
+    seen, trows = set(), []
+    def add_tool(t, used):
+        if not t:
+            return
+        if isinstance(t, str):
+            t = {"name": t}
+        key = (t.get("name"), t.get("version"), t.get("maker"))
+        if key in seen:
+            return
+        seen.add(key)
+        trows.append([t.get("name") or "", t.get("version") or "—", t.get("maker") or "—", INV_KINDS.get(t.get("kind"), used)])
+    for d in devs:
+        for im in d.get("images") or []:
+            add_tool(im.get("tool"), "Software")
+            add_tool(im.get("writeBlocker"), "Write blocker")
+        for m in d.get("milestones") or []:
+            for t in m.get("tools") or ([m["tool"]] if m.get("tool") else []):
+                add_tool(t, "Software")
+        for t in d.get("tools") or []:
+            add_tool(t, "Software")
+    for t in case.get("tools") or []:
+        add_tool(t, "Software")
+    if trows:
+        B.append(("h1", "Tools and equipment used"))
+        B.append(("table", ["Tool", "Version / firmware", "Manufacturer / author", "Kind"], trows, {"widths": [.36, .2, .27, .17]}))
+
+    for d in req:
+        B.append(("h2", device_label(d), dstatus(d)))
+        B.append(("kv", [("Type", d.get("type"), False), ("Make / model", d.get("makeModel"), False),
+                         ("Serial / IMEI", d.get("serial"), True), ("Owner / source", d.get("owner"), False),
+                         ("Capacity", d.get("storage"), False),
+                         ("Lock state", d.get("lockState") if d.get("lockState") not in ("Unknown", "Not applicable") else "", False),
+                         ("Encryption", enc_text(d), False), ("Access gained", access_text(d), False)]))
+        imgs = d.get("images") or []
+        by_id = {im.get("id"): im for im in imgs}
+        def depth(im, n=0):
+            src = im.get("source") or "device"
+            return n if src == "device" or src not in by_id or n > 5 else depth(by_id[src], n + 1)
+        # an image chain reads top-down: each derived image right under the one it was made from
+        ordered, placed = [], set()
+        def place(parent_id):
+            for im in sorted(imgs, key=lambda x: x.get("n") or 0):
+                src = im.get("source") or "device"
+                if im.get("id") not in placed and ((src == parent_id) or (parent_id == "device" and src not in by_id)):
+                    placed.add(im.get("id"))
+                    ordered.append(im)
+                    place(im.get("id"))
+        place("device")
+        ordered += [im for im in imgs if im.get("id") not in placed]
+        for im in ordered:
+            lvl = depth(im)
+            for _ in range(lvl):
+                B.append(("indent", True))
+            src = image_source(im, d)
+            B.append(("h3", image_name(im) + (" — " + im["format"] if im.get("format") else ""), src or "from the device"))
+            B.append(("kv", [("Date / time", fmt_at(im.get("at")), False), ("Tool", tool_text(im.get("tool")), False),
+                             ("Write blocker", tool_text(im.get("writeBlocker")), False), ("Method", im.get("method"), False),
+                             ("Format", im.get("format"), False), ("File / location", im.get("file"), True),
+                             ("Size", size_text(im), False), ("Verified", "Yes — hashes verified" if im.get("verified") else "", False),
+                             ("Note", im.get("note"), False)]))
+            hs = [h for h in im.get("hashes") or [] if h.get("value")]
+            if hs:
+                B.append(("table", ["Hash", "Value"], [[h.get("algo") or "—", h.get("value")] for h in hs],
+                          {"widths": [.16, .84], "mono": {1}}))
+            for _ in range(lvl):
+                B.append(("indent", False))
         ms = d.get("milestones") or []
         if ms:
-            out += "<tr class='sub'><td></td><td colspan='7'>" + "<br>".join(
-                e((lambda x: x[:1].upper() + x[1:])(milestone_text("", m).lstrip(": ").strip())) for m in ms) + "</td></tr>"
-        enc = " – ".join(x for x in (d.get("encryption") if d.get("encryption") not in (None, "", "Unknown") else "", d.get("encType")) if x)
-        lock = d.get("lockState") if d.get("lockState") not in (None, "", "Unknown", "Not applicable") else ""
-        if enc or lock:
-            out += "<tr class='sub'><td></td><td colspan='7'>" + e("; ".join(x for x in (("Encryption: " + enc) if enc else "", ("Lock state: " + lock) if lock else "") if x)) + "</td></tr>"
-        if d.get("notes"):
-            out += f"<tr class='sub'><td></td><td colspan='7'>{e(d.get('notes'))}</td></tr>"
-        return out
-    devs = "".join(dev_rows(d) for d in case.get("devices") or []) or "<tr><td colspan='8'>No devices recorded.</td></tr>"
-    tasks = "".join(
-        f"<li class='{'done' if t.get('done') else ''}'>{'☑' if t.get('done') else '☐'} {e(t.get('text'))}"
-        + (f" <span class='muted'>(due {e(t.get('due'))})</span>" if t.get("due") else "")
-        + (f" <span class='muted'>– done {e((t.get('completedAt') or '')[:10])}</span>" if t.get("done") else "")
-        + "</li>"
-        for t in case.get("tasks") or []
-    )
-    logrows = "".join(
-        f"<tr><td class='mono'>{e(l.get('ts', '').replace('T', ' ')[:19])}</td>"
-        f"<td>{'NOTE' if l.get('type') == 'note' else 'system'}</td><td>{e(l.get('by'))}</td>"
-        f"<td style='white-space:pre-wrap'>{e(l.get('text'))}</td></tr>"
-        for l in log
-    )
-    title = case.get("title") or case.get("localCaseNo") or case.get("id")
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Case Summary – {e(title)}</title>
-<style>
-body{{font:13px/1.45 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1a1f2b;max-width:1000px;margin:30px auto;padding:0 24px}}
-h1{{margin:0 0 4px;font-size:22px}} h2{{font-size:15px;margin:28px 0 8px;border-bottom:2px solid #1a1f2b;padding-bottom:4px}}
-table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;vertical-align:top;padding:5px 8px;border-bottom:1px solid #dde2ea}}
-th{{width:180px;color:#4a5568;font-weight:600}} .mono{{font-family:Consolas,Menlo,monospace;font-size:11.5px;word-break:break-all}}
-.muted{{color:#718096}} li.done{{color:#4a5568}} ul{{list-style:none;padding-left:0}} li{{padding:2px 0}}
-thead td{{font-weight:600;background:#f1f4f8}} tr.sub td{{color:#4a5568;font-style:italic;border-bottom:1px solid #dde2ea}}
-.notes{{white-space:pre-wrap;background:#f7f9fb;border:1px solid #dde2ea;padding:10px;border-radius:6px}}
-.hdr{{display:flex;justify-content:space-between;align-items:flex-end}} @media print{{body{{margin:0}}}}
-</style></head><body>
-<div class="hdr"><div><h1>{e(title)}</h1><div class="muted">Case ID {e(case.get('id'))}</div></div>
-<div class="muted" style="text-align:right">Examiner: {e(settings.get('examiner') or '—')}<br>{e(settings.get('unit'))}<br>Generated {e(now_iso().replace('T', ' ')[:19])}</div></div>
-<h2>Case Information</h2><table>{info}</table>
-<h2>Tools Used</h2><div>{e(', '.join(all_tools) or 'None recorded')}</div>
-<h2>Devices / Evidence Items</h2><table><thead><tr><td>Item</td><td>Type</td><td>Make/Model</td><td>Serial/IMEI</td><td>Stage</td><td>Acquisition</td><td>Tools</td><td>Hash</td></tr></thead>{devs}</table>
-{"<h2>Tasks</h2><ul>" + tasks + "</ul>" if tasks else ""}
-<h2>Working Notes <span style='font-weight:400;font-size:12px;color:#667'>(examiner scratchpad, not part of the case log)</span></h2><div class="notes">{e(case.get('notes') or 'None')}</div>
-<h2>Activity Log</h2><table><thead><tr><td>Timestamp</td><td>Type</td><td>By</td><td>Entry</td></tr></thead>{logrows}</table>
-<p class="muted" style="margin-top:30px">Generated by {APP_NAME} v{VERSION}. The activity log is append-only; the source of truth is log.jsonl in this folder.</p>
-</body></html>"""
+            rows = []
+            for m in ms:
+                txt = milestone_text("", m, d, brief=True).lstrip(": ")
+                txt = re.sub(r"\s+\[[^\]]*\]$", "", txt)  # the time has its own column
+                rows.append([fmt_at(m.get("at")) or "—", (txt[:1].upper() + txt[1:])])
+            B.append(("p", "Exam history", "muted"))
+            B.append(("table", ["Date / time", "Step"], rows, {"widths": [.18, .82]}))
+    if nreq:
+        B.append(("h1", "Held but not requested for exam"))
+        B.append(("table", ["Item", "Device", "Serial / IMEI", "Owner / source"],
+                  [[d.get("item") or "", " – ".join(x for x in (d.get("type"), d.get("makeModel")) if x), d.get("serial") or "",
+                    d.get("owner") or ""] for d in nreq], {"widths": [.08, .42, .25, .25], "mono": {2}}))
+    if notes and (case.get("notes") or "").strip():
+        B.append(("h1", "Working notes"))
+        B.append(("pre", case["notes"]))
+    if include_log and log:
+        B.append(("h1", "Case log"))
+        B.append(("table", ["Time", "Entry"], [[(l.get("ts") or "").replace("T", " ")[:16], l.get("text") or ""] for l in log],
+                  {"widths": [.17, .83]}))
+    return B
+
+
+def render_summary(case, log, notes=True, include_log=True):
+    """Print-ready HTML (also written as case_summary.html when a case is archived)."""
+    case = migrate_case(None, json.loads(json.dumps(case)), persist=False)
+    return report.blocks_to_html(case_blocks(case, log, load_settings(), notes, include_log),
+                                 f"Case Reference – {case_number(case)}", f"Case {case_number(case)} · {APP_NAME}")
+
+
+def write_report(d: Path, case, log, fmt, notes=True, include_log=True):
+    """Write the case reference into the case folder. Returns (path, fell_back_to_html)."""
+    case = migrate_case(None, json.loads(json.dumps(case)), persist=False)
+    blocks = case_blocks(case, log, load_settings(), notes, include_log)
+    title = f"Case Reference – {case_number(case)}"
+    foot = f"Case {case_number(case)} · {APP_NAME}"
+    base = f"Case reference - {safe_name(case_number(case), 40)} - {today()}"
+    def target(ext):
+        p, n = d / f"{base}.{ext}", 2
+        while True:
+            try:
+                if p.exists():
+                    with open(p, "ab"):
+                        pass  # still open in Word / a PDF viewer? then pick another name
+                return p
+            except OSError:
+                p, n = d / f"{base} ({n}).{ext}", n + 1
+    if fmt == "docx":
+        out = target("docx")
+        report.blocks_to_docx(blocks, out, title, foot)
+        return out, False
+    page = report.blocks_to_html(blocks, title, foot)
+    if fmt == "pdf":
+        out = target("pdf")
+        if report.html_to_pdf(page, out):
+            return out, False
+    out = target("html")
+    out.write_text(page, encoding="utf-8")
+    return out, fmt == "pdf"
+
+
+LIST_SETTINGS = ("deviceTypes", "agencies", "encryptionTypes", "hashAlgos", "acqTypes", "imageFormats",
+                 "accessMethods", "offenses", "jurisdictions")
+
+
+def clean_inventory(items):
+    if not isinstance(items, list):
+        raise ApiError(400, "Inventory must be a list")
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or not str(it.get("name") or "").strip():
+            continue
+        out.append({"id": it["id"] if ID_RE.match(str(it.get("id") or "")) else "t" + secrets.token_hex(4),
+                    "kind": it.get("kind") if it.get("kind") in INV_KINDS else "software",
+                    "name": str(it["name"]).strip(), "maker": str(it.get("maker") or "").strip(),
+                    "version": str(it.get("version") or "").strip(), "retired": bool(it.get("retired"))})
+    return out
+
+
+# ----------------------------------------------------------------------------- stats (for monthly / annual stat sheets)
+def all_cases_for_stats():
+    return [("active", c) for c in list_cases(ACTIVE) if not c.get("_damaged")] + \
+           [("archive", c) for c in list_cases(ARCHIVE) if not c.get("_damaged")]
+
+
+def is_locked(d):
+    return (d.get("lockState") or "").startswith("Locked")
+
+
+def is_encrypted(d):
+    return (d.get("encryption") or "").startswith(("Encrypted", "Partially"))
+
+
+STAT_COLUMNS = ["Local case #", "Outside agency", "Agency case #", "Received", "Closed", "Jurisdiction", "Offense",
+                "Suspects", "Item", "Device type", "Make / model", "Serial / IMEI", "Examined", "Status", "Locked",
+                "Lock state", "Encrypted", "Encryption", "Access method", "Access note", "Images", "Data volume (GB)", "Tools"]
+
+
+def compute_stats(frm="", to="", basis="received"):
+    """Cases whose received (or closed) date falls in [frm, to]; one row per device plus totals."""
+    rows, cases = [], []
+    for where, c in all_cases_for_stats():
+        day = (c.get("receivedDate") or "") if basis == "received" else (c.get("archivedAt") or "")[:10]
+        if not day or (frm and day < frm) or (to and day > to):
+            continue
+        cases.append(c)
+        for d in c.get("devices") or []:
+            gb = sum(size_gb(im) for im in d.get("images") or [] if (im.get("source") or "device") == "device")
+            status = "Not requested" if d.get("notRequested") else LABELS["stage"].get(dev_stage(d), dev_stage(d))
+            rows.append({
+                "Local case #": c.get("localCaseNo"), "Outside agency": c.get("agency"), "Agency case #": c.get("agencyCaseNo"),
+                "Received": c.get("receivedDate"), "Closed": (c.get("archivedAt") or "")[:10], "Jurisdiction": c.get("jurisdiction"),
+                "Offense": c.get("offense"), "Suspects": "; ".join(c.get("suspects") or []), "Item": d.get("item"),
+                "Device type": d.get("type"), "Make / model": d.get("makeModel"), "Serial / IMEI": d.get("serial"),
+                "Examined": "No" if d.get("notRequested") else "Yes", "Status": status,
+                "Locked": "Yes" if is_locked(d) else ("No" if d.get("lockState") not in (None, "", "Unknown", "Not applicable") else ""),
+                "Lock state": d.get("lockState") if d.get("lockState") not in ("Unknown", "Not applicable") else "",
+                "Encrypted": "Yes" if is_encrypted(d) else ("No" if d.get("encryption") == "Not encrypted" else ""),
+                "Encryption": enc_text(d), "Access method": d.get("access"), "Access note": d.get("accessNote"),
+                "Images": len(d.get("images") or []), "Data volume (GB)": round(gb, 2) if gb else "",
+                "Tools": "; ".join(case_tools({"devices": [d]})),
+            })
+
+    def count(vals):
+        out = {}
+        for v in vals:
+            out[v or "(not recorded)"] = out.get(v or "(not recorded)", 0) + 1
+        return sorted(out.items(), key=lambda kv: (-kv[1], kv[0]))
+    ex = [r for r in rows if r["Examined"] == "Yes"]
+    gate = [r for r in ex if r["Locked"] == "Yes" or r["Encrypted"] == "Yes"]
+    return {
+        "from": frm, "to": to, "basis": basis, "rows": rows, "columns": STAT_COLUMNS,
+        "summary": {
+            "cases": len(cases), "devices": len(rows), "examined": len(ex), "notRequested": len(rows) - len(ex),
+            "locked": sum(1 for r in ex if r["Locked"] == "Yes"), "encrypted": sum(1 for r in ex if r["Encrypted"] == "Yes"),
+            "dataGB": round(sum(r["Data volume (GB)"] or 0 for r in ex), 2),
+            "byType": count(r["Device type"] for r in ex), "byOffense": count(c.get("offense") for c in cases),
+            "byJurisdiction": count(c.get("jurisdiction") for c in cases),
+            "access": count(r["Access method"] for r in gate),
+        },
+    }
+
+
+def export_stats_csv(st):
+    import csv
+    out_dir = DATA / "exports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = f"{st['from'] or 'start'}_to_{st['to'] or 'today'}"
+    path = out_dir / f"DFCaseTracker-stats-{rng}-{datetime.datetime.now().strftime('%H%M%S')}.csv"
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:  # -sig so Excel reads accents correctly
+        w = csv.writer(f)
+        w.writerow(st["columns"])
+        for r in st["rows"]:
+            w.writerow([r.get(c, "") for c in st["columns"]])
+        sm = st["summary"]
+        w.writerow([])
+        w.writerow(["Summary", f"{'Received' if st['basis'] == 'received' else 'Closed'} {st['from'] or '(any)'} to {st['to'] or '(any)'}"])
+        for label, v in (("Cases", sm["cases"]), ("Devices examined", sm["examined"]), ("Devices not requested", sm["notRequested"]),
+                         ("Locked (examined)", sm["locked"]), ("Encrypted (examined)", sm["encrypted"]),
+                         ("Data volume examined (GB)", sm["dataGB"])):
+            w.writerow([label, v])
+        for title, key in (("Devices by type", "byType"), ("Cases by offense", "byOffense"),
+                           ("Cases by jurisdiction", "byJurisdiction"), ("Access gained (locked / encrypted devices)", "access")):
+            w.writerow([])
+            w.writerow([title])
+            for k, v in sm[key]:
+                w.writerow([k, v])
+    return path
 
 
 def has_case_data(d: Path):
@@ -535,6 +1067,12 @@ DATA_PARTS = ("active", "archive", "trash")
 APP_FILES = {"case.json", "log.jsonl", "settings.json", "case_summary.html"}  # files the app itself writes
 
 
+def is_app_file(rel):
+    """settings.json at the top, or case.json / log.jsonl / case_summary.html directly in a case folder."""
+    parts = rel.split("/")
+    return rel == "settings.json" or (len(parts) == 3 and parts[0] in DATA_PARTS and parts[2] in APP_FILES)
+
+
 def backup_dir():
     s = load_settings()
     return Path(s["backupDir"]).expanduser() if s.get("backupDir") else DATA / "backups"
@@ -545,7 +1083,10 @@ def backup_state_file():
 
 
 def backup_state():
-    return read_json(backup_state_file(), {}) or {}
+    try:
+        return read_json(backup_state_file(), {}) or {}
+    except BadFile:
+        return {}
 
 
 def set_backup_state(**kw):
@@ -601,7 +1142,7 @@ def make_backup(reason="manual"):
             # always match. Other files (reports etc. in files/) are read afterwards without blocking the app.
             with LOCK:
                 files = data_files()
-                snap = {rel: f.read_bytes() for rel, f in files if f.name in APP_FILES}
+                snap = {rel: f.read_bytes() for rel, f in files if is_app_file(rel)}
                 counts = count_cases()
             manifest = {"app": APP_NAME, "version": VERSION, "created": now_iso(), "reason": reason,
                         "dataDir": str(DATA), "counts": counts, "files": {}, "skipped": []}
@@ -879,9 +1420,12 @@ class Handler(BaseHTTPRequestHandler):
                 if method != "GET" and self.headers.get("X-CaseTracker") != "1":
                     raise ApiError(403, "Missing app header")
                 parts = [p for p in path[5:].split("/") if p]
-                body = self._body() if method in ("POST", "PUT") else {}
-                if parts[:1] == ["backups"] and parts[1:2] != ["restore"]:
-                    return self.route(method, parts, body)  # backups lock what they need themselves; the app stays usable
+                body = self._body() if method in ("POST", "PUT") else \
+                    {k: v[-1] for k, v in parse_qs(urlparse(self.path).query).items()}
+                if parts[:1] == ["backups"]:
+                    # backups and restore take the locks they need themselves, always BACKUP_LOCK before LOCK,
+                    # so a restore can't get stuck behind a daily backup that's waiting for the data lock
+                    return self.route(method, parts, body)
                 with LOCK:
                     return self.route(method, parts, body)
             if method != "GET":
@@ -889,6 +1433,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.static(path)
         except ApiError as ex:
             return self._send(ex.status, {"error": ex.msg})
+        except BadFile as ex:
+            return self._send(500, {"error": f"{ex}. Restore it from a backup (Settings → Backups) or repair the file."})
         except Exception as ex:  # pragma: no cover
             import traceback
             traceback.print_exc()
@@ -923,8 +1469,10 @@ class Handler(BaseHTTPRequestHandler):
             maybe_auto_backup()
             return self._send(200, {"app": APP_NAME, "version": VERSION, "stages": STAGES, "priorities": PRIORITIES,
                                     "legalTypes": LEGAL_TYPES,
-                                    "acqTypes": ACQ_TYPES, "lockStates": LOCK_STATES, "encStates": ENC_STATES, "dataDir": str(DATA),
-                                    "desktop": CONFIG_FILE is not None, "backup": backup_status()})
+                                    "lockStates": LOCK_STATES, "encStates": ENC_STATES, "invKinds": INV_KINDS,
+                                    "hashLen": HASH_LEN, "dataDir": str(DATA), "desktop": CONFIG_FILE is not None,
+                                    "backup": backup_status(), "settingsWarning": SETTINGS_WARNING,
+                                    "pdf": bool(report.find_pdf_browser())})
         if p == ["settings"]:
             if method == "GET":
                 return self._send(200, load_settings())
@@ -939,8 +1487,22 @@ class Handler(BaseHTTPRequestHandler):
                                 body[k] = min(365, max(3, int(body[k])))
                             except (TypeError, ValueError):
                                 continue
-                        if k == "autoBackup":
+                        if k in ("autoBackup", "setupDone"):
                             body[k] = bool(body[k])
+                        if k in LIST_SETTINGS:
+                            if not isinstance(body[k], list):
+                                continue
+                            seen, vals = set(), []
+                            for v in body[k]:
+                                v = str(v).strip()
+                                if v and v.lower() not in seen:
+                                    seen.add(v.lower())
+                                    vals.append(v)
+                            body[k] = vals
+                        if k == "inventory":
+                            body[k] = clean_inventory(body[k])
+                        if k in ("examiner", "examinerId", "unit"):
+                            body[k] = str(body[k] or "").strip()
                         if k == "backupDir" and body[k]:
                             bd = Path(str(body[k])).expanduser()
                             if not bd.is_absolute():
@@ -1001,6 +1563,12 @@ class Handler(BaseHTTPRequestHandler):
             d.mkdir(parents=True, exist_ok=True)
             open_in_file_manager(d)
             return self._send(200, {"ok": True})
+        if p == ["stats"] and method == "GET":
+            return self._send(200, compute_stats(body.get("from") or "", body.get("to") or "", body.get("basis") or "received"))
+        if p == ["stats", "export"] and method == "POST":
+            st = compute_stats(body.get("from") or "", body.get("to") or "", body.get("basis") or "received")
+            path = export_stats_csv(st)
+            return self._send(200, {"path": str(path), "name": path.name, "opened": open_in_file_manager(path), "rows": len(st["rows"])})
         if p == ["open-data-folder"] and method == "POST":
             open_in_file_manager(DATA)
             return self._send(200, {"ok": True})
@@ -1013,9 +1581,7 @@ class Handler(BaseHTTPRequestHandler):
             action = p[2] if len(p) > 2 else None
 
             if action is None and method == "GET":
-                c = read_json(d / "case.json")
-                if where == "active":
-                    c = migrate_case(d, c)
+                c = migrate_case(d, read_json(d / "case.json"), persist=(where == "active"))
                 c["_folder"] = str(d)
                 c["_where"] = where
                 return self._send(200, {"case": c, "log": read_log(d)})
@@ -1065,6 +1631,15 @@ class Handler(BaseHTTPRequestHandler):
                 open_in_file_manager(out)
                 return self._send(200, {"ok": True, "path": str(out)})
 
+            if action == "report" and method == "POST":
+                fmt = body.get("format") if body.get("format") in ("pdf", "docx", "html") else "pdf"
+                case = migrate_case(d, read_json(d / "case.json"), persist=(where == "active"))  # archived: upgraded in memory only
+                out, fell_back = write_report(d, case, read_log(d), fmt,
+                                              notes=body.get("notes", True) is not False, include_log=body.get("log", True) is not False)
+                opened = open_in_file_manager(out) if body.get("open", True) else False
+                return self._send(200, {"path": str(out), "name": out.name, "format": out.suffix[1:], "fellBack": fell_back,
+                                        "opened": opened})
+
             if action == "open-folder" and method == "POST":
                 (d / "files").mkdir(exist_ok=True)
                 open_in_file_manager(d)
@@ -1084,7 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
                 append_log(d, msg)
                 (d / "case_summary.html").write_text(render_summary(c, read_log(d)), encoding="utf-8")
                 name = f"{c['archivedAt'][:10]}_{safe_name(c.get('localCaseNo') or c.get('agencyCaseNo') or c.get('title'))}__{c['id']}"
-                dest = ARCHIVE / name
+                dest = free_dest(ARCHIVE / name)
                 shutil.move(str(d), str(dest))
                 c["_folder"] = str(dest)
                 return self._send(200, c)
@@ -1093,11 +1668,14 @@ class Handler(BaseHTTPRequestHandler):
                 if where != "archive":
                     raise ApiError(409, "Case is not archived")
                 c = read_json(d / "case.json")
+                dest = ACTIVE / c["id"]
+                if dest.exists():
+                    raise ApiError(409, f"Can't reopen: a folder named {c['id']} already exists in the active cases folder. "
+                                        "Move or rename it first.")
                 c["archivedAt"] = None
                 c["updated"] = now_iso()
                 write_json(d / "case.json", c)
                 append_log(d, "Case reopened from archive")
-                dest = ACTIVE / c["id"]
                 shutil.move(str(d), str(dest))
                 c = migrate_case(dest, c)
                 return self._send(200, c)
@@ -1106,7 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
                 if where != "active":
                     raise ApiError(409, "Archived cases can't be deleted from the app.")
                 append_log(d, "Case moved to trash")
-                dest = TRASH / f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}__{cid}"
+                dest = free_dest(TRASH / f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}__{cid}")
                 shutil.move(str(d), str(dest))
                 return self._send(200, {"ok": True, "trash": str(dest)})
 
