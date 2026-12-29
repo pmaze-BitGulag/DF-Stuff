@@ -1,13 +1,16 @@
-# Linux Triage: Artifact Catalog (draft v0.1)
+# Linux Triage: Artifact Catalog (draft v0.2)
 
-The working list of what the tool should collect and parse, grouped by investigative question. It feeds directly into the YAML artifact definitions (see [PLANNING.md](PLANNING.md) §6.3).
+The working list of what the tool should collect and parse, grouped by investigative question. It feeds directly into the YAML artifact definitions (see [PLANNING.md](PLANNING.md) §11.4).
+
+**On-scene priority order:** encryption → encryption software → credentials → artifacts of interest. The sections most directly about "can we get back in?" are **§11 (encryption)** and **§22 (credentials and access recovery)**.
 
 **Conventions**
-- `~` = each user's home directory (we iterate over every home, including `/root`).
+- `~` = each user's home directory (we iterate over every home, including `/root`). On **immutable distros (Bazzite, Fedora Atomic)** homes are under **`/var/home`**, and `/home` is a symlink to it.
 - **[snap]** / **[flatpak]**: the app commonly runs sandboxed, so we also check `~/snap/<app>/…` and `~/.var/app/<app-id>/…`.
 - **[rot]**: rotated/compressed copies exist (`.1`, `.2.gz`…). Collect and parse them all.
 - **[live]**: live mode only.
 - **Q** marks an item for the **Quick** on-scene profile.
+- **Btrfs snapshots:** for key user files (shell history, browser DBs, recents), also check earlier versions inside Snapper (`/.snapshots/*/snapshot/`, `/home/.snapshots/`) and Timeshift (`/timeshift-btrfs/snapshots/`, `/timeshift/snapshots/`) snapshots. See §1.
 - Paths vary by distro and version. Each item still has to be confirmed against the reference corpus before release.
 
 ---
@@ -21,6 +24,8 @@ The working list of what the tool should collect and parse, grouped by investiga
 | Install date | Root FS creation time (superblock), `/var/log/installer/`, earliest dpkg/dnf log, `/etc/machine-id` file times, `lost+found` crtime | Ownership timeline |
 | Kernel versions | `/boot/vmlinuz-*`, `/boot/config-*`, `/boot/System.map-*`, `/lib/modules/` | Memory analysis symbols, update history |
 | Machine ID | `/etc/machine-id` (also appears in journal file names) | Correlation |
+| **Every disk and partition Q** | `/sys/block/*`, partition tables, filesystem/encryption signatures (mounted or not) | Gaming rigs: several drives, dual-boot Windows, Steam libraries on other disks |
+| **Btrfs snapshots Q** | Snapper `/.snapshots/` (+ `info.xml` with dates), `/home/.snapshots/`, Timeshift `/timeshift-btrfs/`, `/timeshift/`, `btrfs subvolume list` [live] | **Earlier versions of files and files deleted since.** Common on CachyOS, Garuda, openSUSE. Flag count and date range on scene. |
 | Disks / mounts config **Q** | `/etc/fstab`, `/etc/crypttab`, `/etc/mdadm/mdadm.conf`, LVM metadata | Finding other volumes and encryption |
 | Boot / shutdown history | `wtmp` reboot records, journal boot IDs, `/var/log/boot.log` | Activity windows |
 | Display / monitor config | `/var/log/Xorg.0.log`, `~/.local/share/xorg/Xorg.0.log`, `~/.config/monitors.xml` | Attached displays and projectors |
@@ -113,7 +118,7 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | HexChat / IRC clients | `~/.config/hexchat/logs/`, `~/.weechat/logs/`, `~/.irssi/` | Chat logs in the clear |
 | Telegram Desktop | `~/.local/share/TelegramDesktop/tdata/` | Encrypted. Flag presence, account count, media cache. |
 | Signal Desktop | `~/.config/Signal/` (`sql/db.sqlite` is SQLCipher; key handling varies by version) | Flag presence. Attachments folder. Live: possible key access (later phase). |
-| Discord | `~/.config/discord/` | Cache, local storage |
+| Discord | `~/.config/discord/`, Vesktop `~/.config/vesktop/` [flatpak] | Cache, local storage. **See §21** (gaming). |
 | Element / Matrix | `~/.config/Element/` | Local DB |
 | Slack, Teams, Zoom, Skype | `~/.config/Slack/`, `~/.config/teams-for-linux/`, `~/.zoom/`, `~/.config/skypeforlinux/` | Presence, caches |
 | Session / Wire / Threema / others | App config dirs | Presence flags |
@@ -146,13 +151,21 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | Artifact | Location(s) | Why it matters |
 |---|---|---|
 | **Unlocked encrypted volumes Q** [live] | `/sys/block/dm-*/dm/uuid` (CRYPT-*), `/proc/mounts`, `/dev/mapper/` | **Image live before power-off** |
-| LUKS / dm-crypt | Partition headers (LUKS1/LUKS2), `/etc/crypttab`, keyfiles referenced there | FDE detection, key locations |
-| VeraCrypt / TrueCrypt **Q** | `~/.config/VeraCrypt/` or `~/.VeraCrypt/` (`Configuration.xml`, `Favorite Volumes.xml`, `History.xml`), loop/dm mappings [live], high-entropy containers | Hidden containers, mount history |
+| **LUKS / dm-crypt Q** | Partition headers (LUKS1/LUKS2), `/etc/crypttab`, keyfiles referenced there | FDE detection, key locations. **Always save a copy of each LUKS header.** |
+| **LUKS2 unlock methods Q** | LUKS2 header JSON metadata: keyslots and **tokens** (`systemd-tpm2`, `systemd-fido2`, `systemd-recovery`, `systemd-pkcs11`, `clevis`) | **How it can be unlocked later.** Feeds the Access Assessment (PLANNING §7). |
+| **TPM-bound unlock Q** | LUKS2 `systemd-tpm2` token (PCRs, PIN yes/no), `/etc/crypttab` `tpm2-device=`, Ubuntu TPM-FDE (snapd state under `/var/lib/snapd/`) | No PIN → **may unlock on boot. Keep the disk with this motherboard and don't change firmware settings.** |
+| **FIDO2 / security key** | LUKS2 `systemd-fido2` token, `/etc/pam.d/*` with `pam_u2f`, `~/.config/Yubico/u2f_keys` | **Seize the key** |
+| Network-bound (Clevis/Tang) | LUKS2 `clevis` token (Tang URL), `/etc/clevis/` | Unlocks only on the suspect's network |
+| Keyfiles in initramfs | `/boot/initramfs-*.img`, `/boot/initrd.img-*` (only matters if `/boot` is **unencrypted**) | A keyfile here can unlock the disk offline |
+| **BitLocker (dual-boot Windows) Q** | `-FVE-FS-` volume signature on NTFS-type partitions | Locked Windows side. Recovery key possibly in the user's Microsoft account. |
+| **Unidentified high-entropy partitions** | Partitions with no filesystem signature and random-looking content | Possible VeraCrypt (no header signature) or plain dm-crypt |
+| Plasma Vaults (KDE) | `~/.config/plasmavaultrc`, vault folders (CryFS/gocryptfs backends) | KDE's built-in encrypted folders, and KDE is the most common desktop on our targets |
+| Auto-login | GDM `/etc/gdm*/custom.conf` (`AutomaticLoginEnable`), SDDM `/etc/sddm.conf*` (`[Autologin]`), LightDM `autologin-user` | With TPM unlock, **the box may boot straight to the desktop** |
+| Screen-lock settings [live] | GNOME dconf `org.gnome.desktop.screensaver` / `session idle-delay`, KDE `~/.config/kscreenlockerrc` | How long until the live session locks |
+| VeraCrypt / TrueCrypt **Q** | `~/.config/VeraCrypt/` or `~/.VeraCrypt/` (`Configuration.xml`, `Favorite Volumes.xml`, `History.xml`), loop/dm mappings [live], high-entropy containers, large files with no signature | Hidden containers, mount history. **Mounted right now?** Image the mounted volume live. |
 | eCryptfs / fscrypt / systemd-homed | `~/.ecryptfs/`, `/home/.ecryptfs/`, `.fscrypt/`, `/home/*.home` | Encrypted homes |
 | gocryptfs / CryFS / EncFS / Cryptomator | `gocryptfs.conf`, `cryfs.config`, `.encfs6.xml`, `masterkey.cryptomator` (found by search) | Encrypted folders, possibly cloud-synced |
-| Password managers | KeePassXC `~/.config/keepassxc/keepassxc.ini` + `~/.cache/keepassxc/` (recent databases), `*.kdbx`, `pass` `~/.password-store/`, Bitwarden desktop config | Where the keys to everything live |
-| Keyrings | GNOME `~/.local/share/keyrings/*.keyring`, KWallet `~/.local/share/kwalletd/` | Stored secrets (collect; analysis later) |
-| GnuPG / SSH keys | `~/.gnupg/`, `~/.ssh/id_*` | Identities, encrypted files |
+| Password managers, keyrings, keys | (Moved to **§22**) | |
 | **Tor Q** | `/etc/tor/torrc`, `/var/lib/tor/`. **HiddenServiceDir → `hostname` file = .onion address**. Plus Tor Browser (§7), `torsocks`/`proxychains` configs | Hosting or using hidden services |
 | Anonymity OS indicators | Tails persistent volume, Whonix markers, VM images of these | Deliberate anonymity |
 | VPN clients | `/etc/NetworkManager/system-connections/` (vpn type), `/etc/openvpn/`, `/etc/wireguard/*.conf`, Mullvad/Proton/NordVPN config dirs | Hiding origin, provider for legal process |
@@ -203,7 +216,11 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | **APT history Q** | `/var/log/apt/history.log` [rot] (with **`Requested-By: user (uid)`**), `term.log` | What was installed, when, and **by whom** |
 | dpkg | `/var/lib/dpkg/status`, `/var/log/dpkg.log` [rot] | Installed packages with timestamps |
 | RPM / DNF / YUM | rpmdb (`/var/lib/rpm/`, SQLite on newer systems), `/var/log/dnf.log`, `/var/log/dnf.rpm.log`, `/var/log/yum.log`, `dnf history` DB `/var/lib/dnf/history.sqlite` | Same for RHEL/Fedora |
-| Pacman | `/var/log/pacman.log`, `/var/lib/pacman/local/` | Arch family |
+| **Pacman Q** | `/var/log/pacman.log`, `/var/lib/pacman/local/` | Arch family (CachyOS, Garuda, EndeavourOS, SteamOS) |
+| AUR helpers | `~/.cache/paru/clone/`, `~/.cache/yay/` (build dirs of AUR packages) | AUR software that may not show clearly elsewhere |
+| **DNF5** | Newer Fedora: history moved to a libdnf5 database (e.g. under `/usr/lib/sysimage/libdnf5/`; verify per release) | Fedora 41+ install history |
+| **rpm-ostree / bootc** (Bazzite, Fedora Atomic) | `/ostree/deploy/`, deployment metadata, `rpm-ostree` history in the journal, layered packages | Immutable systems: packages layered on top of the image |
+| Distrobox / Toolbx | `~/.local/share/containers/` (podman storage), `~/.config/distrobox/` | **A whole other distro inside the user's account**, with its own artifacts |
 | Snap | `/var/lib/snapd/state.json`, `/var/lib/snapd/snaps/` | Sandboxed apps |
 | Flatpak | `/var/lib/flatpak/`, `~/.local/share/flatpak/` | Sandboxed apps |
 | AppImages | Search for `*.AppImage` and ELF+squashfs signatures, `~/Applications/`, `~/.local/bin/` | Portable apps, often used to avoid the package manager |
@@ -255,21 +272,70 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | Mounts **Q** | `/proc/self/mountinfo` | Encrypted, network and cloud mounts |
 | Kernel modules | `/proc/modules`, `/sys/module/` | Rootkits, unusual drivers |
 | dm-crypt key check | `dmsetup table --showkeys` (opt-in, logged) | LUKS1 master key. LUKS2 is usually keyring-only (rely on memory capture instead). |
-| Memory | AVML (opt-in) + `uname -a`, `/boot/System.map-*`, `/boot/config-*`, `/proc/kallsyms` | Full RAM for Volatility 3, plus the material needed to build symbols later |
+| **Memory (FIRST collection step when root is available)** | AVML, streamed to the destination + `uname -a`, `/proc/version`, `/proc/kallsyms`, `/boot/System.map-*`, `/boot/config-*` or `/proc/config.gz`, **`/sys/kernel/btf/vmlinux`** | Full RAM for Volatility 3, plus what's needed to build symbols for custom kernels (CachyOS). On failure: sidelined, reason logged (PLANNING §5.2). |
+| Kernel lockdown state | `/sys/kernel/security/lockdown` | Predicts whether memory capture will work |
+| Unlocked password managers / vaults [live] | Processes (keepassxc, bitwarden, 1password), Plasma Vault / gocryptfs / CryFS mounts | **Open right now:** examine the screen/photograph before shutdown |
 | Clipboard / screen [live] | X11: possible. Wayland: restricted | Best effort only |
 | System clock | Compare to examiner-entered trusted time | Timestamp accuracy |
 
+## 21. Gaming platforms and gamer communities
+Gaming machines are a large share of our targets (CachyOS, Bazzite, Nobara, SteamOS). Game platforms carry **account identities**, **chat with other users** (grooming investigations), **recordings**, and **Windows software running under Wine/Proton**.
+
+| Artifact | Location(s) | Why it matters |
+|---|---|---|
+| **Steam accounts Q** | `~/.local/share/Steam/` (also `~/.steam/steam`), [flatpak] `~/.var/app/com.valvesoftware.Steam/…`. **`config/loginusers.vdf`**: account names, persona names, **SteamID64**, "most recent", timestamps. | **Account identity for legal process to Valve** |
+| Steam user data | `userdata/<accountid>/` (`config/localconfig.vdf`), screenshots `userdata/<id>/760/remote/<appid>/screenshots/` | Settings, friends data, screenshots |
+| Steam libraries | `steamapps/libraryfolders.vdf`, `steamapps/*.acf` | **Points to libraries on other drives** (more disks to seize). Installed games. |
+| Steam embedded browser | Chromium cache/cookies under the Steam config folder (location varies by client version) | Web activity inside the Steam overlay/client |
+| Steam logs | `logs/` (connection, content, etc.) | Activity timeline |
+| **Discord Q** | `~/.config/discord/` (`Cache/Cache_Data` = **images and attachments viewed in chats**, `Local Storage/leveldb` = account info), Vesktop `~/.config/vesktop/`, [flatpak] `com.discordapp.Discord` | Main gamer comms platform. Cached images and video from chats. **Token: flag only.** |
+| **Wine prefixes Q** | `~/.wine/`, any `WINEPREFIX` (search for `system.reg`/`user.reg`), Lutris/Bottles/Heroic prefixes, **Proton** `steamapps/compatdata/<appid>/pfx/` | **A Windows system inside Linux.** The registry hives are text files (`user.reg`, `system.reg`). Windows apps run here (e.g. Windows torrent clients), with Windows artifacts under `drive_c/users/<user>/AppData/`. |
+| Lutris | `~/.local/share/lutris/pga.db` (SQLite: installed games), `~/.config/lutris/` | Installed games and their prefixes |
+| Heroic (Epic / GOG / Amazon) | `~/.config/heroic/`, `~/.config/legendary/user.json` (Epic account) | Account identities |
+| Bottles | `~/.local/share/bottles/bottles/` [flatpak] | Wine prefixes |
+| **OBS Studio Q** | `~/.config/obs-studio/` (`basic/profiles/*/basic.ini` → **recording path**, `logs/` → recording start/stop and file names), [flatpak] `com.obsproject.Studio` | **Screen and webcam recordings.** Recording file names and locations. |
+| **Minecraft chat** | `~/.minecraft/logs/` (`latest.log`, `*.log.gz`), Prism Launcher `~/.local/share/PrismLauncher/instances/*/.minecraft/logs/` [flatpak], launcher `accounts.json` | **Logs contain in-game chat**: grooming evidence and usernames |
+| Roblox (Sober) | [flatpak] `~/.var/app/org.vinegarhq.Sober/` (logs) | Roblox on Linux. Usage and account traces. |
+| VRChat (via Proton) | `steamapps/compatdata/438100/pfx/drive_c/users/steamuser/AppData/LocalLow/VRChat/VRChat/output_log_*.txt` | Worlds visited and players encountered, with timestamps |
+| Voice / chat | TeamSpeak `~/.ts3client/` (chat logs), Mumble `~/.local/share/Mumble/`, Guilded, Revolt, Element | Comms |
+| Game streaming / remote play | Sunshine `~/.config/sunshine/` (paired clients), Moonlight, Parsec, Steam Remote Play | **Remote access into this machine** (relevant to "someone else did it") |
+| Steam Deck specifics | User `deck`, `/home/deck/`, SD-card libraries `/run/media/…` | Often no sudo password (memory sidelined) |
+
+## 22. Credentials and access recovery
+The answer to "can we get back in?" See PLANNING §7–§8 for the on-scene handling and legal guardrails. **Default on scene: discover and list. Decrypt only with an explicit, logged opt-in.**
+
+| Artifact | Location(s) | Live | Dead box / lab |
+|---|---|---|---|
+| **Login password hashes Q** | `/etc/shadow` (yescrypt / SHA-512 crypt) | Collect | Crack in the lab. **Often reused as the LUKS passphrase.** |
+| **LUKS headers Q** | First few MB of each LUKS partition (LUKS2 header + keyslot area) | Save copy | Offline attack. Unlock methods from tokens (§11). |
+| VeraCrypt volume headers | First 512 bytes (+ backup header) of suspected containers | Save copy | Offline attack |
+| **Firefox saved logins Q** | `logins.json` + `key4.db` (all path variants, §7) | Count; decrypt (opt-in) if no primary password | Same |
+| **Chromium-family saved logins Q** | `Login Data` (Chrome, Brave, Edge, Vivaldi, Opera, also Steam/Discord Chromium) | Key from the user's unlocked keyring ("Chrome Safe Storage" etc.) via Secret Service, run **as the user** (opt-in) | Fixed fallback key if no keyring was used. Otherwise needs the login password. |
+| **GNOME Keyring Q** | `~/.local/share/keyrings/*.keyring` | Unlocked in session: **list item labels**, reveal selected (opt-in) | Needs the login password |
+| **KWallet Q** | `~/.local/share/kwalletd/*.kwl` | Same via the KWallet D-Bus API | Needs the wallet password |
+| **Wi-Fi PSKs Q** | NetworkManager `system-connections/*.nmconnection`, `wpa_supplicant.conf`, iwd `/var/lib/iwd/*.psk` | Plaintext | Plaintext |
+| **Password managers Q** | KeePassXC (`keepassxc.ini` config + cache: recent databases and keyfiles, `*.kdbx`), Bitwarden desktop, 1Password, Proton Pass, `pass` (`~/.password-store/`, GPG-encrypted) | **Running and unlocked?** Flag it for screen examination before shutdown | Vault files for the lab |
+| Plaintext credential files | `~/.git-credentials`, `~/.netrc`, `~/.pgpass`, `~/.docker/config.json`, `~/.aws/credentials`, `~/.smbcredentials`, `/etc/*credentials*`, `rclone.conf` (reversible "obscured" passwords), VPN configs | Collect | Same |
+| **Passwords in shell history Q** | Patterns: `cryptsetup`, `veracrypt -p/--password`, `7z -p`, `zip -P`, `openssl … pass:`, `gpg --passphrase`, `sshpass -p`, `mysql -p`, `curl -u`, `echo … \| sudo -S` | Parse | Same |
+| Notes / "passwords.txt" | File-name and content keywords (`password`, `passphrase`, `luks`, `veracrypt`, `seed`, `recovery`, `pin`), sticky-notes apps (KNotes, Xpad, GNOME Notes), Obsidian/Joplin vaults | Search | Same |
+| SSH / GPG private keys | `~/.ssh/id_*` (often unencrypted), `~/.gnupg/private-keys-v1.d/` | Collect | Same |
+| Security keys enrolled | `~/.config/Yubico/u2f_keys`, LUKS2 FIDO2 tokens | **Seize the key** | — |
+| Session tokens / cookies | Browser cookies, Discord/Steam tokens | **Flag presence only** (account access is a separate legal question) | — |
+| Memory-resident keys | Memory image (PLANNING §5) | Captured first | LUKS/VeraCrypt master keys, unlocked vault contents |
+
 ---
 
-## Starter "Quick profile" (target ≤5 minutes on a typical laptop)
-Everything marked **Q** above, in this order:
-1. Encryption check, mounts, volatile basics (live)
-2. System identity, time zone, users, admins
-3. Logins (wtmp, auth log tail, journal last 30 days)
-4. Shell histories
-5. Recent files, Trash, thumbnail cache (with hash matching)
-6. Browser history/downloads (Firefox + Chromium family, all path variants), Tor presence
-7. P2P (qBittorrent, Transmission), cloud/sync config, rclone
-8. VeraCrypt/KeePassXC/password-manager presence, crypto wallets and wallet extensions
-9. USB history from logs, iOS pairing records, Wi-Fi networks
-10. APT/DNF/pacman install history
+## Starter "Quick profile" (triage target ≤10 minutes after memory capture)
+Run order (matches PLANNING §4):
+1. **Privilege check → instant snapshot** (encryption banner, disks, RAM, lockdown)
+2. **Memory capture** (root only. Sidelined on failure.)
+3. Volatile: processes, network, mounts, **unlocked vaults/password managers**, open shells
+4. **Access Assessment:** every disk/partition, LUKS2 tokens (TPM/FIDO2/Clevis/recovery), BitLocker, VeraCrypt, keyfiles, auto-login, LUKS header copies
+5. **Credentials discovery (list):** shadow, browser saved-login counts, keyring item labels, Wi-Fi PSKs, password-manager databases, credential files, shell-history passwords
+6. System identity, time zone, users, admins, Btrfs snapshot summary
+7. Shell histories, recent files, Trash, thumbnail cache, media player recents
+8. Project VIC hashing (user folders first, game/system folders skipped), gallery
+9. Browsers (all path variants), Tor, P2P, cloud/sync/rclone, crypto wallets
+10. Gaming: Steam accounts, Discord, Wine/Proton prefixes, OBS, Minecraft chat
+11. USB history, iOS pairing, KDE Connect, Bluetooth
+12. Package install history (apt / dnf5 / pacman / rpm-ostree / flatpak)

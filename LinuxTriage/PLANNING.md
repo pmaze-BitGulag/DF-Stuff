@@ -1,332 +1,449 @@
 # Linux Triage Tool: Planning Document
 
-**Status:** Planning, nothing built yet
-**Working name:** LinuxTriage (placeholder, to be renamed)
-**Companion doc:** [ARTIFACTS.md](ARTIFACTS.md), the full artifact catalog
+**Status:** Planning, v0.2 (updated with the first round of decisions)
+**Working name:** LinuxTriage (placeholder)
+**Companion doc:** [ARTIFACTS.md](ARTIFACTS.md), the artifact catalog
 
 ---
 
-## 1. The problem
+## 1. Mission: three questions, answered on scene
 
-Windows examiners have plenty of mature triage tools: OSTriage, KAPE, Magnet AXIOM Cyber, Cyber Triage and more. Examiners who walk up to a Linux box have far less.
+This is **not** an on-scene exam. The tool exists to answer three questions fast, so the examiner can act:
 
-**What already exists (so we don't reinvent it):**
-
-| Tool | What it is | Why it doesn't fill the gap |
+| # | Question | What the tool shows |
 |---|---|---|
-| **UAC** (Unix-like Artifacts Collector) | Free shell-script collector. YAML artifact definitions, many Unix flavors, tar output with hashes. | CLI only. Collects but doesn't parse or present anything. Built for incident response, not for law enforcement on scene. |
-| **Velociraptor** | DFIR agent with an offline collector and Linux artifacts | Server/agent mindset with a steep learning curve. No on-scene "show me what matters" view. |
-| **CatScale** (WithSecure) | Bash collection script | IR-focused, CLI, no analysis. |
-| **Fox-IT `dissect` / `acquire`** | Python framework that reads images, filesystems and artifacts | A library and CLI, not an examiner tool. **We might build on it** (see §6). |
-| **Plaso / log2timeline** | Timeline engine with many Linux parsers | Produces timelines, not triage. Too slow for on-scene work. |
-| **Autopsy / X-Ways / AXIOM** | Full suites | Can read ext4 and similar, but Linux *artifact* parsing is thin. Lab tools, not on-scene. |
-| **AVML / LiME** | Memory acquisition | Memory only. |
+| **1** | **Is this system of interest?** | Red flags and artifacts of interest: hash hits, P2P, Tor, wallets, comms apps, user activity. Plus what **clears** the system or user, presented neutrally. |
+| **2** | **Can we get back into it once it's a dead box?** | An **Access Assessment**: what's encrypted, how it unlocks (passphrase, TPM, FIDO2 key, keyfile, network), what's unlocked *right now*, the memory capture status, and credentials found. |
+| **3** | **What can we pull right now** to support custody or clear the suspect? | A preview cache of hits and artifacts. The examiner picks what to keep, and it's saved to the task force drive at the end. |
 
-**The gap:** nothing is a GUI, law-enforcement-oriented, plug-in-and-go tool that does all of the following:
-1. Runs from an HTCU drive on a live Linux system **or** against an image or mounted drive.
-2. Collects in a forensically sound, documented way.
-3. **Parses and presents** findings within minutes, so the examiner can decide on scene whether to seize, what to image, and whether to image live before power-off.
-4. Handles LE-specific needs: CSAM hash matching with a safe gallery, P2P, Tor, crypto wallets, encryption detection, and chain-of-custody reporting.
+The dashboard is literally organized around these three questions.
 
-That gap is what we fill.
+**The top priorities, in order:** encryption → encryption software → credentials → artifacts of interest.
 
 ---
 
-## 2. Goals and non-goals
+## 2. Decisions log
 
-### Goals
-- **One tool, three source types:** a live system, a mounted path (drive behind a write blocker, or an already-mounted image), and image files (E01, raw/dd, VMDK, VHD(X), qcow2), with partitions, LVM, mdraid and LUKS (given a key) handled underneath.
-- **KAPE-style declarative artifact definitions** (YAML). Adding an artifact means writing a definition, not changing code.
-- **OSTriage-style on-scene results:** a dashboard of red flags, user activity, a media gallery with hash hits, and a report you can hand over.
-- **Forensic soundness by design:** read-only access to sources, everything hashed, every action logged, the examiner's footprint documented.
-- **Portable:** runs from external media with nothing installed on the target. Supports x86_64 and aarch64 (Raspberry Pi, ARM laptops, some NAS units).
-- **Runs on the examiner's workstation too**, including Windows, for dead-box images in the lab.
-
-### Non-goals (for now)
-- A full analysis suite. This is triage. Deep analysis stays in AXIOM, X-Ways and the rest; we export to them.
-- Deleted-file carving or recovery on ext4. Hard, slow and unreliable, and wrong for on-scene. Thumbnails and Trash cover much of what matters.
-- Non-Linux Unix (macOS, BSD, Solaris, AIX, ESXi). Instead we **ingest UAC collections**, so UAC can be the collector on oddball systems.
-- Network-wide or enterprise deployment. One box at a time.
-
----
-
-## 3. Operating modes
-
-### 3.1 Live mode (on scene, running system)
-The hardest and most valuable mode, and the one with the most constraints.
-
-**Priorities, in order of volatility:**
-1. **Encryption check first.** Detect unlocked LUKS/dm-crypt, VeraCrypt, eCryptfs, fscrypt, gocryptfs/CryFS/EncFS mounts. Show a **big banner**: *"Encrypted volume /dev/mapper/luks-xxxx is unlocked and mounted at /home. If powered off, this data may be unrecoverable without a key. Consider live logical acquisition now."* This one feature can make or break a case.
-2. Memory capture (optional, see the decisions in §10). Bundle AVML, which is a static binary and needs no kernel module.
-3. Volatile state: processes (including deleted or running-from-memory executables), network connections, logged-in users, mounts (including network and cloud mounts such as NFS, SMB, sshfs and `rclone mount`, which are evidence *not on the local disk*), loaded kernel modules, ARP/neighbor table, routes, DNS cache.
-4. Key-material opportunity: `dmsetup table --showkeys` can reveal LUKS1 master keys. LUKS2 usually keeps keys in the kernel keyring, so you see a reference, not the key, and the memory image becomes the fallback. Legal review needed (see §9).
-5. Shells that are still running: their command history **isn't on disk yet**. Flag open shells per user, and note that memory capture preserves the history.
-6. Then the on-disk artifacts, the same as in dead-box mode, read through the live filesystem.
-
-**Live-mode realities we must design for:**
-- **Root is needed** for other users' homes, `/var/log`, `shadow`, other users' `/proc` entries and memory. Without root, run in a **limited mode** and clearly list what was skipped.
-- **Don't trust the target's binaries.** `ps`, `ls` and `netstat` may be aliased, replaced or rootkitted. Read `/proc` directly in our own code. If we ever shell out, use a bundled static busybox.
-- **Write nothing to the target.** All output goes to the external drive. If the drive is mounted `noexec` (some distros do this), fall back to a launcher that copies to `/dev/shm` (RAM only) and runs from there. Document that this was done.
-- **Our own footprint is unavoidable.** Plugging in the USB drive writes to udev/udisks/journal logs, and the GUI may touch the user's session. Record **our drive's serial, VID/PID and plug-in time** so a later examiner can tell our activity from the suspect's.
-- **GUI as root under Wayland is blocked** by default (GNOME and others). The GUI runs **as the logged-in user**, and a **privileged worker** runs as root via `sudo`/`pkexec`. They talk over a pipe. This privilege separation is the right design anyway.
-- **Headless servers, SSH sessions and a bare TTY** have no display, so we need a **TUI fallback** that drives the same engine.
-- **Locked screen:** out of scope (no access). Note it in the report.
-- **Clock check:** record the system time against a trusted time the examiner enters (from a phone or GPS), and store the offset.
-
-### 3.2 Mounted-path mode (dead box behind a write blocker, or a pre-mounted image)
-- Point the tool at a mount point. It finds the root filesystem, `/home` and `/var` (which may be separate partitions).
-- **Mount safety warning:** a read-only mount of ext4 **still replays the journal** unless you use `noload`. XFS needs `norecovery`. The tool checks mount options and warns. We also ship a helper script that mounts the right way (`ro,noload,noexec,nodev`, plus `blockdev --setro`).
-
-### 3.3 Image mode (E01 / raw / VM disks)
-- Open images directly in user space, with **no OS mounting**. That makes it read-only by nature and lets it work on Windows.
-- Volume layers: MBR/GPT → LVM2 → mdraid (NAS boxes!) → LUKS (with passphrase, keyfile or recovered master key) → filesystem.
-- Filesystems by priority: **ext4 > XFS > Btrfs > (ZFS, F2FS, squashfs later)**. Fedora defaults to Btrfs, RHEL to XFS, Ubuntu/Debian/Mint to ext4, and Synology NAS boxes are often Btrfs on mdraid+LVM.
-- Multiple images per item (separate disks) are assembled into one logical system.
-
-### 3.4 Ingest mode (existing collections)
-- Load a UAC tarball, a Velociraptor offline-collection zip, or our own collection. Parse and present it the same way. This lets other tools collect where ours can't run.
-
----
-
-## 4. What we collect and parse
-
-The full catalog, with paths, is in **[ARTIFACTS.md](ARTIFACTS.md)**. Categories, organized by the investigative question each one answers:
-
-| # | Category | Question it answers | LE priority |
+| # | Decision | Answer | Date |
 |---|---|---|---|
-| 1 | System identity | What is this box, and what time zone/clock does it use? | Required |
-| 2 | Users and accounts | Who uses it? Who has admin? | Required |
-| 3 | Logins and authentication | Who logged in, when, and from where? | High |
-| 4 | Command history | What did they type? | High |
-| 5 | Desktop user activity | What files did they open, view or delete? | **Very high** |
-| 6 | Media and CSAM indicators | Is there contraband, including evidence of files since deleted? | **Very high** |
-| 7 | Browsers | Where did they go online, and what did they download? | High |
-| 8 | Communications | Who did they talk to? | High |
-| 9 | P2P and file sharing | Did they download or share files? | **Very high** |
-| 10 | Cloud and sync | Where else does the data live? | High (preservation letters) |
-| 11 | Encryption, anonymity, anti-forensics | Is data hidden, encrypted or wiped? Do they use Tor? | **Very high** |
-| 12 | Cryptocurrency | Are there wallets to seize before the funds move? | High (time-critical) |
-| 13 | External devices (USB/Bluetooth/phones) | What was connected? Paired phones? | High |
-| 14 | Network | Which networks, VPNs, SSH targets and .onion services? | Medium–High |
-| 15 | Installed software and execution | What was installed or run, and by whom? | Medium |
-| 16 | VMs and containers | Is there a second computer inside this one? | Medium |
-| 17 | Printing | What did they print? | Medium |
-| 18 | Logs (general) | The supporting timeline | Medium |
-| 19 | Persistence and compromise (IR-style) | Was it hacked? (The "Trojan defense") | Low–Medium |
-| 20 | Volatile (live only) | What's happening right now? | High when live |
+| D1 | Distribution | Internal, shared with task force members | 2026-12-29 |
+| D2 | Memory capture | **First collection step whenever root/sudo is available.** If it fails, it's sidelined with the reason logged, and collection continues. | 2026-12-29 |
+| D3 | Hash sets | **Project VIC (VICS JSON)** | 2026-12-29 |
+| D4 | Media handling | Task force drives are **evidence drives**, so copying media to them is fine | 2026-12-29 |
+| D5 | Workflow | **Triage → preview cache → examiner selects → save to the task force drive as the last step before closing** | 2026-12-29 |
+| D6 | Priority distros | **CachyOS, Ubuntu, Fedora, Pop!_OS, Bazzite**, then Nobara, SteamOS (Steam Deck), Garuda, Mint | 2026-12-29 |
+| D7 | Scope | Triage only, no full exam. Built to be **audited** later (§15). | 2026-12-29 |
 
-**Linux-specific truths the design must accept:**
-- **Distro diversity is the #1 problem.** `auth.log` vs `secure`, syslog vs journald-only, dpkg vs rpm vs pacman, GNOME vs KDE vs XFCE vs Cinnamon, and NixOS's odd layout. Artifact definitions must allow **multiple path variants and condition checks** (for example, "if Debian family").
-- **Snap and Flatpak move user data.** On Ubuntu 22.04+, Firefox is a snap, so its profile is in `~/snap/firefox/common/.mozilla/firefox/`, not `~/.mozilla/firefox/`. Flatpak apps live under `~/.var/app/<app-id>/`. Every user-app artifact needs native, snap and flatpak path variants. Most existing tools miss this.
-- **Execution evidence is weak** compared to Windows (no Prefetch, Amcache or ShimCache). We combine shell history, the journal (`_EXE`/`_CMDLINE`), auditd (if enabled), process accounting (if installed), desktop "recent apps" databases, and package-manager logs. **The report must say this honestly.**
-- **Logs rotate.** USB history especially lives only in logs (there's no registry), so we collect rotated and compressed logs (`.1`, `.gz`) and parse inside the archives.
-- **Formats are shifting:** some newer distros replace `wtmp`/`lastlog` with SQLite (`wtmpdb`, `lastlog2`). We support both.
-- **Birth time (crtime):** ext4, XFS and Btrfs store it, but on a live system it's only available via `statx()`, which Python's `os.stat` doesn't expose on Linux. We need a small helper.
+**What D1 means for licensing:** if we build on Fox-IT's `dissect` (AGPL-3.0), each task force member who receives the tool must also be able to get the source code. Since we'd share the source with them anyway, that's no obstacle. The engine choice stays open until the spike (§11.2).
 
 ---
 
-## 5. Forensic soundness requirements
+## 3. Target platforms
 
-These are hard requirements, not nice-to-haves:
+The gamer distros change the picture: **Btrfs is now as important as ext4**, and **immutable/atomic** systems (Bazzite, SteamOS) put things in different places.
 
-1. **Read-only source access.**
-   - Images: user-space parsing, never mounted.
-   - Mounted paths: verify read-only status and journal-replay safety, and warn.
-   - Live: open files `O_RDONLY` with `O_NOATIME` where permitted (root can), so access times are preserved as far as possible. Document any residual changes.
-2. **Hash everything collected:** SHA-256 always, plus MD5 and SHA-1 (configurable) for hash-set compatibility.
-3. **Preserve original metadata in a manifest:** path, size, inode, mode, uid/gid (plus resolved names), MACB timestamps at nanosecond resolution (including crtime), and xattrs. This matters because the HTCU drive is probably exFAT, which can't store Linux ownership or permissions.
-4. **Append-only, hash-chained audit log:** every action, command and error, with UTC timestamps. Each entry includes the hash of the previous one, so tampering shows.
-5. **Tool identity in every report:** tool version, artifact-definition version, and the hash of the tool binary that ran.
-6. **Case metadata captured up front:** case #, item/evidence #, examiner, agency, location, legal authority reference, and notes.
-7. **Time handling:** store everything in UTC, display in the target's local zone *and* UTC, and record clock skew.
-8. **Repeatability:** given the same image and profile, the output is identical. This is testable, so we test it (§8).
-9. **Validation package:** documented tests against known-content reference images, so the tool can be defended in court (§8).
+| Distro | Base | Default FS | Package / app sources | Default desktop | Encryption at install | Triage quirks |
+|---|---|---|---|---|---|---|
+| **CachyOS** | Arch | **Btrfs** (ext4/XFS/F2FS/bcachefs offered) | pacman, CachyOS repos, AUR helpers (paru/yay), Flatpak | KDE Plasma (many offered) | LUKS checkbox | Custom `linux-cachyos` kernels (memory symbols are hard to get, see §5.2). Rolling release, so paths drift. Snapshot tools are often installed. |
+| **Ubuntu** | Debian | ext4 | apt/dpkg, **snap** (Firefox, Thunderbird are snaps), Flatpak | GNOME | LUKS option. TPM-backed FDE was offered experimentally from 23.10 on (snapd-managed recovery key). | Snap paths for browsers and mail |
+| **Fedora** | — | **Btrfs** (Workstation) | **dnf5** (new history DB location), Flatpak | GNOME / KDE edition | LUKS2 checkbox | zram swap means swap never touches disk. SELinux. |
+| **Pop!_OS** | Ubuntu | ext4 | apt, **Flatpak-first** store | **COSMIC** (new desktop, its own config under `~/.config/cosmic/`) | **Installer encourages LUKS** | Expect encryption more often |
+| **Bazzite** | Fedora Atomic (Universal Blue) | **Btrfs** | **Image-based** (rpm-ostree/bootc), apps via **Flatpak**, Distrobox containers | KDE or GNOME, plus a Steam "Gaming Mode" | LUKS optional. Has a helper to bind LUKS to the TPM. | Home dirs at **`/var/home`**. Read-only `/usr`. Package history comes from rpm-ostree, not dnf. Users run other distros inside **Distrobox** (`~/.local/share/containers`). |
+| Nobara | Fedora | Btrfs (Fedora default; verify) | dnf, Flatpak | KDE | LUKS option | Fedora layout |
+| SteamOS | Arch | ext4 `/home`, read-only A/B root | Flatpak (Discover) | Gaming Mode / KDE desktop | None by default | **User `deck` often has no password, so sudo isn't available and memory gets sidelined.** |
+| Garuda | Arch | **Btrfs + snapshots by default** | pacman, Chaotic-AUR | KDE (Dr460nized) | LUKS option | Snapshot-rich |
+| Mint | Ubuntu | ext4 | apt, Flatpak (no snap) | Cinnamon | LUKS option | Close to Ubuntu |
+
+**What follows for the design:**
+- **Btrfs support (live and image) is Tier 1**, alongside ext4.
+- **Btrfs snapshots (Snapper / Timeshift) are an artifact category of their own.** They can hold earlier versions of history files and files the user later deleted. On scene we only *flag* them ("14 snapshots, oldest 2026-09-02"), and the examiner can preview key files inside them.
+- **Paths must be templated**: `/home` vs `/var/home`, and native vs snap vs flatpak for every user app.
+- **KDE Plasma is the most common desktop** across our targets, so KDE artifacts (KWallet, kactivitymanagerd, Dolphin, Klipper) move up in priority.
+- **Gaming rigs have big RAM and many disks.** Expect 32–64 GB RAM, 2–4 drives, Steam libraries on secondary drives, and **dual-boot Windows** (possibly BitLocker). The pre-flight disk inventory has to show *every* disk and partition, not just what's mounted.
+- **Gamer-specific artifacts** become a new category: Steam accounts, Discord, Wine/Proton prefixes, OBS recordings, game chat logs (ARTIFACTS.md §21).
+- **Performance trap:** game folders hold hundreds of thousands of image textures. Media hashing **skips game install folders, Proton prefixes' game dirs, and system/runtime folders** by default (configurable), or on-scene hashing would take hours.
 
 ---
 
-## 6. Architecture
+## 4. The on-scene run sequence (live mode)
 
 ```
-┌────────────────────────────────────────────────────────────────────┐
-│  FRONT-ENDS (unprivileged)                                          │
-│   ┌──────────────┐   ┌──────────────┐   ┌───────────────────────┐   │
-│   │  GUI (Qt)    │   │ TUI (Textual)│   │ CLI (scripted/batch)  │   │
-│   └──────┬───────┘   └──────┬───────┘   └──────────┬────────────┘   │
-└──────────┼──────────────────┼──────────────────────┼────────────────┘
-           │   JSON-lines over pipe (live: worker runs as root via sudo/pkexec)
-┌──────────▼──────────────────────────────────────────────────────────┐
-│  ENGINE (worker)                                                     │
-│                                                                      │
-│  1. Source layer (VFS)                                               │
-│     LiveSource │ MountedPathSource │ ImageSource │ CollectionSource  │
-│        └── image → partitions → LVM/mdraid → LUKS → ext4/XFS/Btrfs   │
-│                                                                      │
-│  2. System profiler: OS/distro, desktop env, users, homes, package   │
-│     manager, init system, time zone (drives which definitions apply) │
-│                                                                      │
-│  3. Artifact definitions (YAML): collect targets + parse modules     │
-│                                                                      │
-│  4. Collector: copy → hash → manifest → output container             │
-│                                                                      │
-│  5. Parsers (Python plugins) → normalized records                    │
-│                                                                      │
-│  6. Analyzers: red-flag rules, hash-set matching, keyword hits       │
-│                                                                      │
-│  7. Case store: SQLite (records, flags, bookmarks, audit)            │
-│                                                                      │
-│  8. Reporters: HTML (self-contained), PDF, CSV/XLSX, timeline CSV,   │
-│     JSON, VICS JSON export                                           │
-└──────────────────────────────────────────────────────────────────────┘
+ ┌───────────────────────────────────────────────────────────────────────┐
+ │ 0. CASE SETUP        case #, item #, examiner, authority, destination  │
+ │                      drive (the task force drive) chosen HERE          │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 1. PRIVILEGE CHECK   already root? → sudo -n (no prompt)? →            │
+ │                      sudo with password (examiner enters it)? →        │
+ │                      pkexec? → else NON-ROOT MODE                      │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 2. INSTANT SNAPSHOT  (≤5 s, reads only /proc and /sys, nothing on disk)│
+ │                      RAM size, free space on destination, kernel       │
+ │                      lockdown state, mounts, unlocked dm-crypt volumes │
+ │                      → shows the ENCRYPTION BANNER while memory runs   │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 3. MEMORY CAPTURE    root only. AVML → streamed DIRECTLY to the        │
+ │                      destination drive (compressed). On failure →      │
+ │                      SIDELINED (reason logged) → continue              │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 4. VOLATILE          processes, network, sessions, mounts, modules,    │
+ │                      open shells, dm-crypt key check (opt-in)          │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 5. TRIAGE            access assessment, credentials discovery,         │
+ │                      artifacts of interest, Project VIC hash matching  │
+ │                      → results go into the PREVIEW CACHE (§6)          │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 6. REVIEW & SELECT   examiner previews, bookmarks, ticks items         │
+ ├───────────────────────────────────────────────────────────────────────┤
+ │ 7. SAVE & CLOSE      re-read → hash → copy → verify → report →         │
+ │                      SHA256SUMS → close                                │
+ └───────────────────────────────────────────────────────────────────────┘
 ```
 
-### 6.1 Language and stack (recommendation)
-- **Python** for the engine. It matches the CaseTracker codebase, the forensic library ecosystem is in Python, and it's fast to write parsers in.
-- **GUI: Qt (PySide6).** *Not* pywebview as in CaseTracker. On Linux, pywebview needs WebKitGTK or QtWebEngine **installed on the target**, which we can't count on. Qt Widgets can be fully bundled.
-- **TUI: Textual.** Same engine, for headless systems and SSH sessions.
-- **Packaging:** PyInstaller one-folder bundles per architecture, **built on an old glibc** (manylinux2014, glibc 2.17) so they run on nearly every distro. That excludes musl-based Alpine, which we handle with a CLI-only static build later if needed. Plus a **Windows build** for lab use on images.
-- **Bundled static helpers:** AVML (memory), busybox (fallback utilities).
+### Why step 2 comes before memory
+You said memory first, and memory **is** the first collection step. Step 2 is a few seconds of reading `/proc` and `/sys`, and the memory step needs it anyway: it has to know the RAM size, whether it fits on the drive, and whether the kernel will even allow a capture. As a bonus, the examiner sees the encryption status **while** the multi-minute memory capture runs, rather than after it. It touches nothing on disk and its effect on memory is negligible next to running AVML itself.
 
-### 6.2 Engine foundation: build vs. reuse (decide after a spike)
-| Option | Pros | Cons |
+### Getting root
+| Situation | What the tool does |
+|---|---|
+| Already running as root | Proceed |
+| Passwordless sudo (`NOPASSWD`) | `sudo -n true` succeeds silently, so proceed |
+| Suspect provides the password, or it's known | Examiner types it into the tool's prompt (never logged, only "sudo via password" is recorded) |
+| Graphical session with polkit | Offer `pkexec` |
+| None of these (e.g. Steam Deck with no password set) | **Non-root mode.** Memory sidelined. The report lists exactly what couldn't be reached. |
+
+---
+
+## 5. Memory capture
+
+### 5.1 Behavior
+- **Tool:** AVML (Microsoft, MIT licence, static binary, no kernel module needed). We bundle it on the drive.
+- **First collection step** when root is available.
+- **Streams straight to the destination drive.** Memory can't wait for the save-at-the-end step, because it's too big to hold anywhere else. This is one of the two exceptions to "save last" (see §6.4).
+- **Compression on** (AVML's snappy option) to cut the write time over USB. We convert it for Volatility in the lab.
+- **Hash** while writing (SHA-256 + MD5), and record the hashes in the audit log.
+- **Keep-awake:** while memory is captured, the tool holds a sleep/lock inhibitor so the screen doesn't lock mid-capture. This is a small, logged change to system state. Losing the session to a screen lock is far worse.
+- **Time estimate up front:** "48 GB RAM → about 6–10 min to this drive." Measured at the start, then updated live.
+
+### 5.2 Failure → sidelined
+| Failure | Detected by | Report says |
 |---|---|---|
-| **A. Fox-IT `dissect`** | Pure Python. Reads E01, LVM, mdraid, LUKS, ext/XFS/Btrfs and more. Many Linux artifact plugins already exist (history, wtmp, journal, browsers…). Ingests UAC and `acquire` collections. Works on Windows. | **AGPL-3.0**: fine for an internal agency tool, but if we distribute, we share source (see §10). We depend on their release cadence. |
-| **B. dfVFS + libyal (Plaso stack)** | Apache-2.0. Mature E01, LVM and LUKS (libyal) support. Used in court-tested tooling. | Heavy dependencies with native libraries. Btrfs/XFS support is newer. Few ready-made triage parsers; we'd write most of them. |
-| **C. Own code + pytsk3/libewf** | Full control. | Most work. Sleuth Kit's Linux filesystem coverage lags. |
+| No root | Step 1 | "Sidelined: no root/sudo available" |
+| Not enough space on the destination | Step 2 (RAM size vs free space) | "Sidelined: needs ~X GB, Y GB free". The examiner can override with a different drive. |
+| Kernel lockdown blocks access (Secure Boot setups, usually in "confidentiality" mode) | Step 2 reads `/sys/kernel/security/lockdown`, and AVML errors | "Sidelined: kernel lockdown (confidentiality)" |
+| No usable memory source (`/proc/kcore` disabled on a hardened kernel, etc.) | AVML errors | "Sidelined: no memory source available" |
+| Examiner cancels | Button | "Sidelined: cancelled by examiner at hh:mm (partial image kept/deleted)" |
+| Capture errors partway | AVML exit status | "Sidelined: failed after X GB, partial image retained, hash recorded" |
 
-**Recommendation:** a 1–2 week **spike comparing A and B** against our reference images (§8). Lean toward **A for the source layer and parsing helpers**. Write **our own artifact definitions, LE analyzers, GUI and reporting**: that's where the gap is, and that layer stays ours whatever engine sits underneath. Put a thin interface between them so the engine can be swapped.
+Any of these: **log it, show it, move on to collection.** The run never stops because memory failed.
 
-### 6.3 Artifact definition format (draft)
-KAPE splits *Targets* (what to collect) from *Modules* (how to process). We do the same in one YAML file per artifact:
+### 5.3 Making the image usable later (important for CachyOS and rolling distros)
+Volatility 3 needs symbols for the **exact** kernel. On CachyOS's custom kernels, the debug packages may not exist. So alongside the image, we always collect:
+- `uname -a`, `/proc/version`, the kernel package version
+- `/proc/kallsyms` (as root), `/boot/System.map-*` if present, `/boot/config-*` or `/proc/config.gz`
+- **`/sys/kernel/btf/vmlinux`** (BTF type info). Tools exist that build Volatility symbol tables from BTF plus kallsyms, which may be the only practical route for custom kernels. **Validate this in Phase 0.**
+
+### 5.4 What memory buys us
+- LUKS/dm-crypt master keys (especially LUKS2, whose keys usually sit in the kernel keyring where `dmsetup` can't show them)
+- VeraCrypt keys for mounted volumes
+- Unsaved shell history in open terminals
+- Decrypted content of running apps (password managers, messengers)
+
+---
+
+## 6. Triage → preview cache → select → save
+
+### 6.1 How it works
+1. **Triage reads, it doesn't copy.** Each finding goes into the **preview cache**, which is an in-memory index. Each entry holds what was found, its source path, metadata, a hash taken at triage time, and a generated preview (text excerpt, table rows, thumbnail).
+2. **The cache holds references and previews, not copies of evidence.** Opening a preview reads the source again (read-only). This avoids writing to the target and avoids filling RAM with copies.
+3. The examiner **selects** at whatever level they want:
+   - a single hit, file or record
+   - a whole artifact ("all of Firefox history")
+   - a whole category ("all P2P")
+   - a folder
+4. A **selection basket** shows the running total: item count, total size, free space on the destination, and an estimated save time.
+5. **Save & Close** copies the selected items, then writes the report and closes.
+
+### 6.2 The save step (forensically careful)
+For each selected item:
+1. Re-read it from the source.
+2. Hash it, and **compare with the hash taken at triage time**. On a live system, a file can change between triage and save (a log getting a new line, a browser DB updating). A mismatch isn't an error: we keep the saved version and **record both hashes** with an explanation.
+3. Write it to the destination, preserving its original metadata in the manifest.
+4. **Verify** by re-reading the written copy and checking its hash.
+5. Then write the report, the manifest and a final `SHA256SUMS`, and close.
+
+### 6.3 Always saved, whatever is selected
+These are mandatory and can't be deselected:
+- Case info, the audit log, and the system summary (identity, users, disks)
+- **The Access Assessment** (§7)
+- The volatile snapshot (processes, network, mounts): small, and gone once the machine is off
+- The memory image, if captured (already on the drive)
+- Kernel symbol material (§5.3)
+- **The triage report listing *everything found*, including what wasn't selected, marked "exported" or "seen, not exported."** This is the more defensible approach: if defense asks "what did you see and leave behind?", it's documented. *(Recommendation. Confirm in §16.)*
+
+### 6.4 The two exceptions to "save last"
+1. **The memory image** has to stream to the drive as it's captured (§5.1).
+2. **The audit log and a small session journal** should be written to the drive continuously, from the moment the case is set up. *(Recommendation. Confirm in §16.)* Two reasons:
+   - **Chain of custody survives a crash.** If the laptop battery dies, the app crashes, or someone pulls the drive, there's still a record of everything done to the system up to that moment.
+   - **Resume.** The session journal holds findings and selections only, no evidence. If the app crashes, it can reopen the session without re-running triage.
+
+### 6.5 Closing guard
+- Closing with unsaved selections → **"Save now / Close without saving (logged with reason) / Cancel."**
+- Nothing selected → "Save mandatory items only?" The audit log and report are always written.
+- After saving, a one-screen **receipt**: item count, total size, hash of the manifest, and the destination path. The examiner can photograph it for their notes.
+
+---
+
+## 7. Access Assessment ("can we get back in?")
+
+This is the most important on-scene panel. It reads the disks and config and gives a **plain-language verdict** per volume, with the evidence behind it.
+
+### 7.1 What it checks
+| Check | How | Why |
+|---|---|---|
+| **Every disk and partition**, mounted or not | `/sys/block`, partition tables, signatures | Gaming rigs have several drives and often dual-boot |
+| **Encryption type** per partition | LUKS1/LUKS2 header, **BitLocker** signature (dual-boot Windows), FileVault n/a, **high-entropy partition with no filesystem** (possible VeraCrypt or plain dm-crypt) | What's locked |
+| **Unlocked right now?** | Active dm-crypt mappings, VeraCrypt mounts, eCryptfs/fscrypt/gocryptfs/CryFS mounts | **"Image live before power-off"** banner |
+| **How LUKS2 unlocks** | Parse the LUKS2 header's JSON metadata: keyslots and **tokens** (`systemd-tpm2`, `systemd-fido2`, `systemd-recovery`, `clevis`, PKCS#11) | This tells you how you could unlock it later |
+| **TPM-bound unlock** | LUKS2 token + `/etc/crypttab` (`tpm2-device=auto`), Ubuntu TPM-FDE/snapd state | If bound **without a PIN**: the box may unlock itself when it boots. **Keep the disk in this machine, and don't change BIOS/UEFI or Secure Boot settings**, because changing them can break the TPM unseal. |
+| **FIDO2 / YubiKey enrolled** | LUKS2 `systemd-fido2` token, `pam_u2f` configs (`~/.config/Yubico/u2f_keys`) | **Seize the security key** |
+| **Network-bound (Clevis/Tang)** | `clevis` token with Tang server URL | It unlocks only on the suspect's network, so document the Tang server, which may itself need seizing |
+| **Keyfiles** | `/etc/crypttab` keyfile paths, `/etc/cryptsetup-keys.d/`, keyfiles inside an initramfs on **unencrypted** `/boot`, keyfiles on USB (crypttab paths to removable devices) | A keyfile may unlock it offline |
+| **Recovery keys** | Enrolled recovery keyslot. For dual-boot BitLocker, Windows device encryption often escrows the recovery key to the user's Microsoft account. | Legal process path |
+| **Auto-login** | GDM `AutomaticLoginEnable`, SDDM `Autologin`, LightDM `autologin-user` | Combined with TPM unlock, **the box may boot straight to the desktop** |
+| **Screen lock policy** | Lock timeout and lock-on-suspend settings | Live handling: how long until it locks |
+| **Encryption software installed** | VeraCrypt, cryptsetup extras, gocryptfs, CryFS, Cryptomator, Plasma Vaults, EncFS, Tomb, KeePassXC… plus their configs and history | Containers to search for in the lab |
+| **Memory capture status** | From step 3 | "Keys may be recoverable from the memory image ✓" |
+| **Credentials found** | §8 | Possible passphrase reuse |
+
+### 7.2 Example verdict card
+> **Disk 1: nvme0n1 (2 TB), LUKS2 on p3 (root + home): UNLOCKED NOW**
+> Unlock methods: passphrase (slot 0), **TPM2 (token 0, PCR 7, no PIN)**
+> **→ Likely to unlock on boot if kept in this machine with firmware unchanged.** Memory image captured ✓ (master key likely recoverable). LUKS header saved ✓.
+>
+> **Disk 2: sda (4 TB), BitLocker (Windows dual-boot): LOCKED**
+> → Recovery key may be in the user's Microsoft account (legal process).
+>
+> **Containers:** VeraCrypt installed. 2 favorite volumes: `/home/x/games/data.bin` (not mounted, 200 GB).
+> **Credentials:** Firefox saved logins ×22 (no primary password), Wi-Fi PSKs ×3, KeePassXC DB `~/Documents/k.kdbx`.
+
+---
+
+## 8. Credentials
+
+### 8.1 What we look for
+| Source | On scene (live) | Dead box / lab |
+|---|---|---|
+| **Firefox saved logins** (`logins.json` + `key4.db`) | Decryptable if there's no primary password | Same |
+| **Chromium-family saved logins** (Chrome, Brave, Edge, Vivaldi, Opera, Steam's and Discord's embedded Chromium) | With an **unlocked session**, the key comes from the user's keyring ("Chrome Safe Storage" etc.) via the Secret Service, run *as that user* | Without a keyring, Chromium uses a fixed fallback key, so it's decryptable. With a keyring, it needs the login password. |
+| **GNOME Keyring / KWallet** | Unlocked in a live session. **List entry names first** (which accounts exist), and reveal or export only the selected ones. | Needs the user's login password |
+| **Wi-Fi PSKs** | NetworkManager stores them in plaintext (system-wide connections) | Same |
+| **Password managers** | KeePassXC/Bitwarden/1Password/Proton Pass: **detect whether running and unlocked**, then flag: "KeePassXC is OPEN: examine the screen/photograph before shutdown." Note database and keyfile locations. | Database files for the lab |
+| **System login hashes** (`/etc/shadow`) | Collect | Crack in the lab. **Login password is often reused as the LUKS passphrase.** Modern distros use yescrypt (slow; John the Ripper handles it). |
+| **LUKS headers** | Save a header copy for every LUKS volume (a few MB) | Offline attack in the lab. LUKS1 is well supported. LUKS2/Argon2id is slower, with newer tooling. |
+| **Plaintext credential files** | `~/.git-credentials`, `~/.netrc`, `~/.pgpass`, `~/.docker/config.json`, `~/.aws/credentials`, `~/.smbcredentials`, CIFS credential files in `/etc`, `rclone.conf` (reversible), VPN configs | Same |
+| **Passwords typed on the command line** | Shell history patterns: `cryptsetup … --key-file`, `veracrypt … -p`/`--password`, `7z -p`, `openssl … -pass pass:`, `sshpass -p`, `mysql -p…`, `curl -u`, `echo … \| sudo -S` | Same |
+| **Notes and "passwords.txt"** | File-name and content keyword hits: `password`, `passphrase`, `luks`, `veracrypt`, `seed`, `recovery`. Sticky-notes apps. | Same |
+| **SSH / GPG private keys** | Collect (often unencrypted) | Same |
+| **Session tokens** (Discord, Steam, browser cookies) | **Flag presence only.** Using a token to get into an account is a separate legal question. | — |
+
+### 8.2 Legal guardrails (built into the UI)
+- Credential **decryption** (browser logins, keyring secrets) sits behind an **explicit, logged opt-in** that confirms authority ("Authority covers stored credentials: Yes/No"). The default is **discover and list, don't decrypt**.
+- Shown credentials are masked by default, with a click to reveal (and that's logged).
+- **Have your prosecutor/legal sign off on this section before field use.**
+
+---
+
+## 9. Project VIC hash matching
+
+- **Import in the lab, not on scene.** VICS JSON files can be very large. A one-time import on the workstation compiles them into a compact lookup index on the drive. The index records each source file's name, date, record count and hash, and the **report states which hash set version was used**.
+- **On scene:** files identified as media **by signature** are hashed MD5 + SHA-1 in a single read and looked up instantly. Each hit shows its **VIC category, as defined in the imported set**.
+- **Honest limitation, shown in the UI:** **thumbnail cache and browser cache images are re-encoded copies, so they won't hash-match** the originals in Project VIC. They're still valuable visual leads: the examiner sees them in the gallery and selects them manually.
+- **PhotoDNA:** VICS data can carry PhotoDNA values, but matching them needs Microsoft's licensed library. We leave a plug-in slot in case your agency has access through a licensed path.
+- **Export:** selected media hits are written as **VICS JSON**, ready for Griffeye/VIC-compatible tools in the lab.
+- **Speed:** user folders come first. Skip game install folders, Proton/Wine game directories, Flatpak runtimes, icon themes and `/usr` (configurable). Hashing streams in the background while the examiner reviews other results.
+- **Gallery:** blurred by default, click to reveal, no autoplay.
+
+---
+
+## 10. Forensic soundness (unchanged principles, updated details)
+1. **Read-only source access.** Images are parsed in user space. Mounted paths are checked for `ro` + journal-replay safety (ext4 `noload`, XFS `norecovery`; Btrfs mounted read-only can still be at risk, so check `ro,norecovery`/`rescue=nologreplay`). Live: `O_RDONLY` + `O_NOATIME` (as root).
+2. **The target gets no writes**, except the logged keep-awake inhibitor (§5.1) and the unavoidable USB plug-in traces. We record **our drive's serial, VID/PID and plug-in time** so later examiners can separate our footprint from the suspect's.
+3. **Hashes:** SHA-256 + MD5 + SHA-1, at triage time and at save time (§6.2).
+4. **Manifest:** original path, inode, size, mode, uid/gid, MACB including crtime (via `statx`), and xattrs. This preserves Linux metadata on exFAT/NTFS drives.
+5. **Audit log:** append-only, hash-chained, UTC, written continuously to the destination (§6.4).
+6. **Clock:** target time vs an examiner-entered trusted time, with the offset recorded.
+7. **Tool identity** in every report: version, artifact-definition version, binary hash, hash-set version.
+
+---
+
+## 11. Architecture
+
+```
+FRONT-END (runs as the logged-in user)        WORKER (runs as root via sudo/pkexec, or user if no root)
+┌─────────────────────────────┐   JSON pipe   ┌───────────────────────────────────────────────┐
+│ Qt GUI (TUI fallback)       │◄────────────►│ Source layer: live │ mounted │ image │ ingest   │
+│  • 3-question dashboard     │               │ Profiler: distro, desktop, homes, pkg system  │
+│  • Access Assessment        │               │ Memory (AVML) → destination                   │
+│  • Preview cache & gallery  │               │ Volatile collector (/proc, /sys, no target    │
+│  • Selection basket         │               │   binaries)                                   │
+│  • Save & Close             │               │ Artifact definitions (YAML) → parsers         │
+└─────────────────────────────┘               │ Analyzers: access, credentials, red flags,    │
+                                               │   Project VIC index                           │
+                                               │ Preview cache (in-memory index + previews)    │
+                                               │ Saver: re-read → hash → copy → verify         │
+                                               │ Reporter: HTML/PDF/CSV/VICS JSON              │
+                                               └───────────────────────────────────────────────┘
+```
+
+### 11.1 Stack
+- **Python** engine, **Qt (PySide6)** GUI, **Textual** TUI fallback.
+- **PyInstaller bundles built on an old glibc** (runs on nearly all distros), **x86_64 baseline**. CachyOS's own packages are optimized for newer CPUs, but our baseline build runs fine on those machines. aarch64 later.
+- **The GUI runs as the user, the worker as root.** Root GUIs are blocked on Wayland, and the split also lets the worker ask the user's keyring for Chromium keys, as that user (§8).
+- Bundled static helpers: **AVML**, busybox.
+
+### 11.2 Engine foundation
+Still a spike: **Fox-IT dissect** (leaning; AGPL is fine per D1) vs **dfVFS/libyal**. **Btrfs (including snapshots) and LUKS2 token parsing are now must-pass spike criteria**, alongside ext4 and E01.
+
+### 11.3 Output on the task force drive
+```
+<destination>/cases/<case#>/<item#>_<hostname>_<UTC>/
+  case_info.json
+  audit.log                ← written continuously from case setup
+  session.journal          ← findings + selections (resume after crash), no evidence
+  memory/                  ← streamed during step 3: image, hashes, kernel symbol material
+  volatile/                ← mandatory
+  access_assessment.json   ← mandatory
+  luks_headers/            ← mandatory (small)
+  collected/               ← selected items, paths preserved (tar or folder tree)
+  manifest.jsonl           ← every saved item: triage hash, save hash, original metadata
+  report/report.html       ← all findings, marked exported / seen-not-exported
+  exports/                 ← CSV/XLSX, VICS JSON
+  SHA256SUMS               ← last thing written
+```
+
+### 11.4 Artifact definitions (KAPE-style YAML)
+One file per artifact. It says where to look (with every path variant), how to parse, what to flag, and how it's tested. Adding an artifact means writing a definition, not changing code.
 
 ```yaml
-id: firefox_history
-name: Firefox browsing history
-category: browsers
-priority: high              # used by Quick profile & on-scene ordering
-applies_to:
-  scope: per_user           # expanded for every home directory found
+id: steam_login_users
+name: Steam accounts on this machine
+category: gaming
+priority: quick                 # quick | standard | full
+question: of_interest           # of_interest | access | pull_now (dashboard grouping)
+scope: per_user
 collect:
   paths:
-    - "{home}/.mozilla/firefox/*/places.sqlite*"                    # native
-    - "{home}/snap/firefox/common/.mozilla/firefox/*/places.sqlite*" # Ubuntu snap
-    - "{home}/.var/app/org.mozilla.firefox/.mozilla/firefox/*/places.sqlite*"  # flatpak
-  include_wal: true         # always grab -wal / -journal alongside SQLite DBs
+    - "{home}/.local/share/Steam/config/loginusers.vdf"                                   # native
+    - "{home}/.steam/steam/config/loginusers.vdf"                                         # symlinked layout
+    - "{home}/.var/app/com.valvesoftware.Steam/.local/share/Steam/config/loginusers.vdf"  # flatpak
+  home_roots: ["/home", "/var/home", "/root"]   # /var/home for Bazzite / Fedora Atomic
+  snapshots: false              # true = also look inside Btrfs snapshots
 parse:
-  parser: firefox.places
-  outputs: [web_history, downloads, bookmarks]
+  parser: steam.vdf_loginusers
+  version: 1
+outputs: [account_identity]
 flags:
-  - rule: url_matches_watchlist
-  - rule: onion_domain
+  - rule: account_identity_found
+tests: [corpus/bazzite-01/steam_login, corpus/cachyos-01/steam_login]
 references:
-  - https://...             # documentation for validation
+  - "<documentation link used to validate the parser>"
+limitations: "Lists accounts that logged in on this client. Doesn't prove who was at the keyboard."
 ```
 
-- We can also **import UAC artifact definitions and ForensicArtifacts YAML** to bootstrap collection coverage.
-- Profiles are lists of artifact IDs/categories: **Quick (≤5 min)**, **Standard**, **Full**, **CSAM focus**, **IR / compromise**, **Custom**.
-
-### 6.4 Output layout on the HTCU drive
-```
-LinuxTriage/
-  bin/x86_64/ , bin/aarch64/ , bin/windows/
-  definitions/   profiles/   hashsets/   keywords/
-  cases/
-    <case#>/<item#>_<hostname>_<UTCtimestamp>/
-      case_info.json
-      audit.log                 # hash-chained, append-only
-      manifest.jsonl            # every collected file: hashes + original metadata
-      collection.tar            # collected files with paths preserved (exFAT-safe)
-      volatile/                 # live-only: processes, network, mounts...
-      memory/                   # optional AVML image + kernel symbol material
-      triage.sqlite             # parsed records, flags, bookmarks
-      report/report.html        # self-contained, opens anywhere
-      exports/                  # CSV/XLSX, timeline, VICS JSON
-      SHA256SUMS                # final hashes of everything above
-```
+**Profiles** are lists of definitions: **Quick** (ARTIFACTS.md, end), **Standard**, **Full**, **Custom** (a checkbox tree).
 
 ---
 
-## 7. GUI workflow (on-scene first)
+## 12. GUI
 
-1. **Start / case info:** case #, item #, examiner, agency, location, legal authority, notes. Choose the output drive. The tool **refuses to write to the source**.
-2. **Choose source:** Live system · Mounted path · Image file(s) · Existing collection. Live mode auto-detects root and offers to relaunch the worker elevated.
-3. **Pre-flight scan (≈10–30 s):** distro, desktop, users, disks and partitions, **encryption state (banner)**, RAM size, free space on the output drive, network and cloud mounts, running VMs, sync clients and P2P clients, and clock skew. Ends with recommendations: *"Unlocked LUKS volume: consider live logical image," "qBittorrent running with 14 active torrents," "Signal Desktop installed."*
-4. **Profile:** Quick / Standard / Full / CSAM / IR / Custom (a KAPE-style checkbox tree), with an **estimated time and size**.
-5. **Run:** progress per artifact, live log, pause/cancel. Results stream in as each parser finishes, so you can start reviewing early.
-6. **Results dashboard:**
-   - **Red flags** at the top (encryption, Tor, wiping tools, wallets, hash hits, P2P with matching keywords…), each linking to its evidence.
-   - Tiles: System · Users · Timeline · Files/activity · Browsers · Comms · P2P · Cloud · Devices · Encryption · Crypto · Media.
-   - Every row shows **its source file and the record's location** (path, plus row/offset), so an examiner can verify it.
-7. **Media gallery:** thumbnails **blurred/greyscale by default** (wellness), with click-to-reveal. Hash hits are colored by category. Filter by origin: thumbnail cache (original may be deleted), Trash, Downloads, browser cache, P2P folders. Shows EXIF GPS where present.
-8. **Search:** keyword search across all parsed records (and optionally file content), with agency keyword lists.
-9. **Bookmark and note:** tag items for the report.
-10. **Report:** HTML (self-contained), PDF, CSV/XLSX, a timeline CSV (works with Timeline Explorer), and a VICS JSON export of media hits for Griffeye-style tools. The **on-scene summary page** is one page with the key facts for the seize/don't-seize decision.
+1. **Case setup**: case details, then the destination drive (free-space check, filesystem check: warn on FAT32's 4 GB file limit).
+2. **Privilege** prompt (§4).
+3. **Memory**: progress bar with time remaining. Meanwhile the **instant snapshot** shows: encryption banner, disks, users, OS.
+4. **Dashboard, organized around the three questions:**
+   - **Of interest?** Red flags (hash hits, P2P, Tor, wallets, wipers, comms, gaming chat), each linking to its evidence. Also a "context" strip showing facts that may clear a user (e.g. multiple users, remote access tools, recent installs).
+   - **Get back in?** Access Assessment cards (§7.2), plus a credentials panel (§8).
+   - **Pull now?** The preview cache by category, the gallery, search, and the selection basket.
+5. **Preview** anything: SQLite rows, text, images (blurred), file metadata, and its source path + record location.
+6. **Basket → Save & Close** (§6).
 
 ---
 
-## 8. Testing and validation
+## 13. Testing and validation (corpus updated for D6)
 
-This is how we make it court-defensible, and it doubles as our development test suite.
+Scripted reference VMs with planted activity. The planting script **is** the ground truth:
 
-1. **Reference corpus.** Scripted VMs (Packer + Ansible or shell) with **known, planted activity**:
-   - Ubuntu 24.04 (GNOME, snap Firefox), Linux Mint (Cinnamon), Fedora (KDE, Btrfs), Debian (server, no GUI), Arch (pacman, XFCE), RHEL/Rocky (XFS, LVM), and one with LUKS full-disk encryption.
-   - A Synology-style mdraid + LVM + Btrfs layout.
-   - Planted activity includes browsing, downloads, torrents, USB plug-ins (logged), test "media" files with known hashes (benign test images standing in for contraband), deleted files that leave thumbnails and Trash entries, Tor install, a test wallet, VeraCrypt use and command history.
-   - The script that plants activity **is the ground truth**.
-2. **Images** of each VM in E01 + raw, plus live runs against the running VMs.
-3. **Automated regression tests:** each artifact parser is checked against ground truth on every commit (GitHub Actions, as CaseTracker's build already uses).
-4. **Soundness tests:** hash the source before and after a run (images and write-blocked media must be unchanged). For live runs, diff the filesystem metadata and document exactly what changed.
-5. **Validation report** generated from the test results, per release (NIST CFTT style): what was tested, the results, and known limitations.
+| VM | Why |
+|---|---|
+| **CachyOS** KDE, Btrfs + snapshots, LUKS2 | Top target. Custom kernel memory test. |
+| **Ubuntu 24.04** GNOME, ext4, snap Firefox, LUKS | Top target |
+| **Fedora** Workstation, Btrfs, LUKS2 **with TPM2 enrollment** (virtual TPM) | Tests access assessment |
+| **Pop!_OS** COSMIC, LUKS default | Top target, new desktop |
+| **Bazzite** KDE, Btrfs, `/var/home`, Flatpak Steam/Discord, Distrobox | Immutable layout |
+| SteamOS (or a real Steam Deck if available) | No-sudo path |
+| A dual-boot disk with a BitLocker partition | Disk inventory, BitLocker detection |
 
----
+Planted content includes Steam login, Discord, a Wine prefix with a Windows P2P client, OBS recordings, Minecraft chat logs, a VeraCrypt container, a KeePassXC database, Firefox/Chrome saved logins, a test crypto wallet, torrents, USB events, and benign test images standing in for VIC hits (a test VICS file with their hashes).
 
-## 9. Legal, policy and safety considerations
-- **Scope of authority:** live collection can reach **data not on the device** (cloud-synced folders, mounted network shares, `rclone` remotes, logged-in web sessions). The tool must **flag remote/cloud locations separately** and not collect from them by default. That's a legal call per warrant.
-- **Memory and key capture:** capturing RAM or LUKS keys may need specific authority in some jurisdictions. Make each one an explicit opt-in step that's logged.
-- **Contraband handling:** copying suspected CSAM to the triage drive makes that drive evidence and contraband. Offer a **"hash and thumbnail-reference only, don't copy media"** mode, and make policy the default per agency config.
-- **Examiner wellness:** blurred gallery by default, no autoplay of video, and category-only view options.
-- **Hash-set licensing:** Project VIC / VICS JSON, CAID and agency lists are fine to import. **PhotoDNA is licensed and can't simply be bundled**, so we design a plugin slot for it. PDQ/TMK (Meta, open source) is a possible open perceptual-hash alternative. Confirm what your agency is licensed for.
-- **Privileged data:** a flag for attorney-client material is out of scope, but the bookmarking and filtering design shouldn't prevent it.
+Each release runs against the corpus. Results feed the **validation report**.
 
 ---
 
-## 10. Decisions we need from you
+## 14. Legal and policy
+- **Memory and credential decryption:** explicit, logged opt-in steps. Get prosecutor/legal sign-off on §5 and §8 before field use.
+- **Remote and cloud data** (mounted shares, rclone remotes, logged-in sessions, tokens): flag, don't access, by default.
+- **Examiner wellness:** blurred gallery, no autoplay.
+- **Neutral presentation:** the dashboard shows exculpatory context as well (multiple users, remote access software, malware indicators).
 
-| # | Decision | My recommendation |
+---
+
+## 15. Built to be audited
+
+So your later audit is a review rather than an excavation:
+- **Traceability:** each artifact definition carries its references and a **test-case ID** from the corpus, and every finding records its source path, record location and **parser version**.
+- **Pinned dependencies + an SBOM** (software bill of materials) for every release.
+- **Reproducible builds:** CI builds from a tagged commit, and the binary hash is published with the release.
+- **The validation report** is produced automatically from corpus runs (§13).
+- **Architecture notes** kept in-repo, one module = one responsibility, and no hidden network access (the tool makes **zero** outbound connections).
+- **Known limitations** documented per artifact.
+
+---
+
+## 16. Open decisions
+
+| # | Question | Recommendation |
 |---|---|---|
-| D1 | **Where does the GUI run?** On the target (OSTriage-style) and/or the examiner's workstation? | **Both:** the same app runs on the target (live) or the workstation (images/collections), with a TUI fallback for headless targets. |
-| D2 | **Engine foundation:** dissect, dfVFS, or our own | Spike A vs B. Leaning **dissect** with our own triage layer on top. |
-| D3 | **Distribution / license:** internal-only, shared with other agencies, or public open source? | Affects D2 (AGPL). If it's going public anyway, AGPL is fine. |
-| D4 | **Memory capture in v1?** | Yes as an **opt-in** step (AVML), plus collecting the kernel symbol material needed to analyze it later (`System.map`, kernel config, exact version). |
-| D5 | **Hash-set formats** your unit actually uses (VICS JSON, CAID, NCMEC lists, Griffeye exports, plain MD5/SHA1 lists)? | Start with VICS JSON + plain lists. |
-| D6 | **Copy media to the triage drive, or reference and hash only?** | Configurable per agency, defaulting to reference-only on scene. |
-| D7 | **Distros to prioritize** based on what you actually encounter | Ubuntu/Mint/Debian first, then Fedora, Arch and NAS (Synology/QNAP). |
-| D8 | **Windows build for lab use in v1** or later? | v1 if we choose dissect (pure Python makes it cheap). Otherwise later. |
-| D9 | **Name** | Your call. |
+| O1 | Write the **audit log + session journal** to the drive continuously, from the start? (§6.4) | **Yes**, for chain of custody and crash recovery. Evidence itself still saves at the end. |
+| O2 | Should the report list **all findings**, including those not selected? (§6.3) | **Yes**, marked "seen, not exported". More defensible. |
+| O3 | Credential decryption on scene: **list-only by default**, decrypt on opt-in? (§8.2) | Yes, pending your legal sign-off |
+| O4 | Keep-awake inhibitor during the run? (§5.1) | Yes, logged |
+| O5 | Windows build for lab use (images/collections) in v1? | Yes if the spike picks dissect |
+| O6 | Name | Your call |
 
 ---
 
-## 11. Phased roadmap
+## 17. Roadmap (re-ordered for the live, on-scene priority)
 
-| Phase | Scope | Outcome |
-|---|---|---|
-| **0. Foundations** (2–3 wk) | Reference corpus v1 (3 distros), engine spike (D2), artifact definition schema, output layout | A decision on the engine, plus test data |
-| **1. Engine MVP** (CLI) | Mounted-path + live sources, ~30 high-value artifacts (system, users, logins, shell history, Firefox/Chrome, recent files, thumbnails, Trash, USB from logs, NetworkManager Wi-Fi, encryption detection, P2P basics), manifest + hashing + audit log, HTML report | Works end-to-end from the terminal |
-| **2. GUI + images** | Qt GUI (§7 workflow), E01/raw/VM images, LVM/LUKS, privilege-separated worker, profiles | The on-scene tool for desktops |
-| **3. LE features** | Media gallery, hash sets (VICS), keyword lists, red-flag rules, bookmarks, on-scene summary, crypto wallets, Tor, comms apps | An OSTriage-class feature set |
-| **4. Live depth** | Volatile collection via `/proc`, AVML memory, dm-crypt key check, open-shell detection, network/cloud mount flagging, TUI fallback, `/dev/shm` noexec fallback | Full live triage |
-| **5. Breadth** | journald binary parsing at scale, KDE/GNOME activity databases, XFS/Btrfs/mdraid NAS, more distros, UAC/Velociraptor ingest, timeline export, aarch64 builds | Broad coverage |
-| **6. Release** | Validation report, user guide, training scenario, signed builds | Court-ready v1.0 |
+| Phase | Scope |
+|---|---|
+| **0. Foundations** | Reference corpus (CachyOS, Ubuntu, Fedora+TPM, Pop!_OS, Bazzite), engine spike (Btrfs, LUKS2 tokens, ext4, E01), BTF-based symbol test for memory, artifact schema |
+| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, credential discovery (list-only), core artifacts, preview cache, select + save + verify, audit log, HTML report |
+| **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, session resume |
+| **3. LE content** | Project VIC import + matching + gallery + VICS export, gaming artifacts, comms, P2P, crypto, Btrfs snapshot previews, credential decryption (opt-in) |
+| **4. Dead box** | Mounted paths, E01/raw images, LUKS with key/passphrase, dual-disk systems, Windows lab build |
+| **5. Breadth** | TUI fallback, Nobara/SteamOS/Garuda/Mint specifics, UAC ingest, aarch64 |
+| **6. Release** | Validation report, SBOM, user guide, training scenario, **audit package** |
 
 ---
 
-## 12. Risks
+## 18. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Distro and desktop diversity explodes the path matrix | Profiler-driven definitions, multiple path variants, a reference corpus per distro |
-| Snap/Flatpak path changes | Templated path variants in every user-app definition |
-| A bundled GUI fails on old or odd targets (glibc, missing X libs, Wayland) | Old-glibc build, bundled Qt platform plugins, automatic TUI fallback, CLI as a last resort |
-| On-scene time pressure on large drives (hashing TBs of media) | Prioritized ordering (user dirs first), size and time budgets, "Quick" profile, results that stream as they're ready |
-| Running as root on a hostile or compromised box | Read `/proc` ourselves, no target binaries, static helpers |
-| Court challenge to methodology | Validation corpus, a documented footprint, hash-chained audit log, open artifact definitions |
-| Engine dependency risk (dissect/dfVFS changes) | A thin internal interface between the engine and our triage layer |
+| Memory symbols unavailable for custom/rolling kernels | Collect BTF + kallsyms + config. Test BTF-based symbol generation in Phase 0. |
+| Kernel lockdown blocks memory | Detect up front, sideline cleanly, rely on other access paths |
+| Huge game folders slow hashing | Default exclusions, user folders first, background hashing |
+| Live files change between triage and save | Hash both times, record both, explain in the report |
+| App crash or battery loss before save | Continuous audit log + session journal (O1), resume |
+| Distro drift (rolling releases, immutable layouts) | Templated paths, profiler-driven definitions, regular corpus refresh |
+| Legal challenge to credential handling | Opt-in, logged, masked by default, legal sign-off |
+| Court challenge to methodology | Corpus validation, documented footprint, audit package (§15) |
