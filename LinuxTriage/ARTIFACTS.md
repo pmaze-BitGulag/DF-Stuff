@@ -141,7 +141,7 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | Dropbox | `~/.dropbox/` (info.json, instance DBs) | Account, sync folder path |
 | Nextcloud / ownCloud | `~/.config/Nextcloud/nextcloud.cfg`, sync journal `.sync_*.db` in the sync folder | Server URL, account, synced file list |
 | MEGA (MEGAsync, megacmd) | `~/.local/share/data/Mega Limited/MEGAsync/`, `~/.megaCmd/` | Account, sync pairs |
-| **rclone** | `~/.config/rclone/rclone.conf` | **Every configured remote.** Passwords are only "obscured" (reversible). Legal scope check needed. |
+| **rclone** | `~/.config/rclone/rclone.conf` | **Every configured remote.** Passwords are only "obscured", so they're decoded and shown (§22). |
 | Syncthing | `~/.config/syncthing/` or `~/.local/state/syncthing/` (`config.xml`: device IDs, folders) | Other devices holding copies |
 | Google Drive (Insync, GNOME Online Accounts) | `~/.config/Insync/`, `~/.config/goa-1.0/accounts.conf` | Linked accounts |
 | OneDrive (abraunegg client) | `~/.config/onedrive/` | Account, sync DB |
@@ -271,7 +271,7 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | Logged-in users | `/run/utmp`, `/run/systemd/sessions/` | Who's on |
 | Mounts **Q** | `/proc/self/mountinfo` | Encrypted, network and cloud mounts |
 | Kernel modules | `/proc/modules`, `/sys/module/` | Rootkits, unusual drivers |
-| dm-crypt key check | `dmsetup table --showkeys` (opt-in, logged) | LUKS1 master key. LUKS2 is usually keyring-only (rely on memory capture instead). |
+| dm-crypt key check | `dmsetup table --showkeys` (automatic as root) | LUKS1 master key. LUKS2 is usually keyring-only (rely on memory capture instead). |
 | **Memory (FIRST collection step when root is available)** | AVML, streamed to the destination + `uname -a`, `/proc/version`, `/proc/kallsyms`, `/boot/System.map-*`, `/boot/config-*` or `/proc/config.gz`, **`/sys/kernel/btf/vmlinux`** | Full RAM for Volatility 3, plus what's needed to build symbols for custom kernels (CachyOS). On failure: sidelined, reason logged (PLANNING §5.2). |
 | Kernel lockdown state | `/sys/kernel/security/lockdown` | Predicts whether memory capture will work |
 | Unlocked password managers / vaults [live] | Processes (keepassxc, bitwarden, 1password), Plasma Vault / gocryptfs / CryFS mounts | **Open right now:** examine the screen/photograph before shutdown |
@@ -302,17 +302,17 @@ Gaming machines are a large share of our targets (CachyOS, Bazzite, Nobara, Stea
 | Steam Deck specifics | User `deck`, `/home/deck/`, SD-card libraries `/run/media/…` | Often no sudo password (memory sidelined) |
 
 ## 22. Credentials and access recovery
-The answer to "can we get back in?" See PLANNING §7–§8 for the on-scene handling and legal guardrails. **Default on scene: discover and list. Decrypt only with an explicit, logged opt-in.**
+The answer to "can we get back in?" See PLANNING §7–§8. **Everything recoverable is decrypted, shown in plain text during triage, saved out, and added to the lab wordlist.**
 
 | Artifact | Location(s) | Live | Dead box / lab |
 |---|---|---|---|
 | **Login password hashes Q** | `/etc/shadow` (yescrypt / SHA-512 crypt) | Collect | Crack in the lab. **Often reused as the LUKS passphrase.** |
 | **LUKS headers Q** | First few MB of each LUKS partition (LUKS2 header + keyslot area) | Save copy | Offline attack. Unlock methods from tokens (§11). |
 | VeraCrypt volume headers | First 512 bytes (+ backup header) of suspected containers | Save copy | Offline attack |
-| **Firefox saved logins Q** | `logins.json` + `key4.db` (all path variants, §7) | Count; decrypt (opt-in) if no primary password | Same |
-| **Chromium-family saved logins Q** | `Login Data` (Chrome, Brave, Edge, Vivaldi, Opera, also Steam/Discord Chromium) | Key from the user's unlocked keyring ("Chrome Safe Storage" etc.) via Secret Service, run **as the user** (opt-in) | Fixed fallback key if no keyring was used. Otherwise needs the login password. |
-| **GNOME Keyring Q** | `~/.local/share/keyrings/*.keyring` | Unlocked in session: **list item labels**, reveal selected (opt-in) | Needs the login password |
-| **KWallet Q** | `~/.local/share/kwalletd/*.kwl` | Same via the KWallet D-Bus API | Needs the wallet password |
+| **Firefox saved logins Q** | `logins.json` + `key4.db` (all path variants, §7) | Decrypted and shown (no primary password needed in most cases) | Same |
+| **Chromium-family saved logins Q** | `Login Data` (Chrome, Brave, Edge, Vivaldi, Opera, also Steam/Discord Chromium) | Key from the user's unlocked keyring ("Chrome Safe Storage" etc.) via Secret Service, run **as the user**, then decrypted and shown | Fixed fallback key if no keyring was used. Otherwise needs the login password. |
+| **GNOME Keyring Q** | `~/.local/share/keyrings/*.keyring` | Unlocked in session: **all entries dumped in plain text** | Needs the login password |
+| **KWallet Q** | `~/.local/share/kwalletd/*.kwl` | Same, via the KWallet D-Bus API | Needs the wallet password |
 | **Wi-Fi PSKs Q** | NetworkManager `system-connections/*.nmconnection`, `wpa_supplicant.conf`, iwd `/var/lib/iwd/*.psk` | Plaintext | Plaintext |
 | **Password managers Q** | KeePassXC (`keepassxc.ini` config + cache: recent databases and keyfiles, `*.kdbx`), Bitwarden desktop, 1Password, Proton Pass, `pass` (`~/.password-store/`, GPG-encrypted) | **Running and unlocked?** Flag it for screen examination before shutdown | Vault files for the lab |
 | Plaintext credential files | `~/.git-credentials`, `~/.netrc`, `~/.pgpass`, `~/.docker/config.json`, `~/.aws/credentials`, `~/.smbcredentials`, `/etc/*credentials*`, `rclone.conf` (reversible "obscured" passwords), VPN configs | Collect | Same |
@@ -320,7 +320,7 @@ The answer to "can we get back in?" See PLANNING §7–§8 for the on-scene hand
 | Notes / "passwords.txt" | File-name and content keywords (`password`, `passphrase`, `luks`, `veracrypt`, `seed`, `recovery`, `pin`), sticky-notes apps (KNotes, Xpad, GNOME Notes), Obsidian/Joplin vaults | Search | Same |
 | SSH / GPG private keys | `~/.ssh/id_*` (often unencrypted), `~/.gnupg/private-keys-v1.d/` | Collect | Same |
 | Security keys enrolled | `~/.config/Yubico/u2f_keys`, LUKS2 FIDO2 tokens | **Seize the key** | — |
-| Session tokens / cookies | Browser cookies, Discord/Steam tokens | **Flag presence only** (account access is a separate legal question) | — |
+| Session tokens / cookies | Browser cookies, Discord/Steam tokens | Extracted and shown | Same, where not keyring-protected |
 | Memory-resident keys | Memory image (PLANNING §5) | Captured first | LUKS/VeraCrypt master keys, unlocked vault contents |
 
 ---
@@ -331,7 +331,7 @@ Run order (matches PLANNING §4):
 2. **Memory capture** (root only. Sidelined on failure.)
 3. Volatile: processes, network, mounts, **unlocked vaults/password managers**, open shells
 4. **Access Assessment:** every disk/partition, LUKS2 tokens (TPM/FIDO2/Clevis/recovery), BitLocker, VeraCrypt, keyfiles, auto-login, LUKS header copies
-5. **Credentials discovery (list):** shadow, browser saved-login counts, keyring item labels, Wi-Fi PSKs, password-manager databases, credential files, shell-history passwords
+5. **Credentials (decrypted, plain text) + wordlist:** shadow, browser saved logins, keyring/KWallet contents, Wi-Fi PSKs, password-manager databases, credential files, shell-history passwords
 6. System identity, time zone, users, admins, Btrfs snapshot summary
 7. Shell histories, recent files, Trash, thumbnail cache, media player recents
 8. Project VIC hashing (user folders first, game/system folders skipped), gallery

@@ -86,7 +86,7 @@ The gamer distros change the picture: **Btrfs is now as important as ext4**, and
  │                      SIDELINED (reason logged) → continue              │
  ├───────────────────────────────────────────────────────────────────────┤
  │ 4. VOLATILE          processes, network, sessions, mounts, modules,    │
- │                      open shells, dm-crypt key check (opt-in)          │
+ │                      open shells, dm-crypt key check                   │
  ├───────────────────────────────────────────────────────────────────────┤
  │ 5. TRIAGE            access assessment, credentials discovery,         │
  │                      artifacts of interest, Project VIC hash matching  │
@@ -175,6 +175,7 @@ For each selected item:
 These are mandatory and can't be deselected:
 - Case info, the audit log, and the system summary (identity, users, disks)
 - **The Access Assessment** (§7)
+- **The Credentials table and wordlist** (§8)
 - The volatile snapshot (processes, network, mounts): small, and gone once the machine is off
 - The memory image, if captured (already on the drive)
 - Kernel symbol material (§5.3)
@@ -230,26 +231,29 @@ This is the most important on-scene panel. It reads the disks and config and giv
 
 ## 8. Credentials
 
+Same approach as OSTriage: **find them, decrypt them, show them in plain text during triage, and save them out.**
+
 ### 8.1 What we look for
 | Source | On scene (live) | Dead box / lab |
 |---|---|---|
-| **Firefox saved logins** (`logins.json` + `key4.db`) | Decryptable if there's no primary password | Same |
-| **Chromium-family saved logins** (Chrome, Brave, Edge, Vivaldi, Opera, Steam's and Discord's embedded Chromium) | With an **unlocked session**, the key comes from the user's keyring ("Chrome Safe Storage" etc.) via the Secret Service, run *as that user* | Without a keyring, Chromium uses a fixed fallback key, so it's decryptable. With a keyring, it needs the login password. |
-| **GNOME Keyring / KWallet** | Unlocked in a live session. **List entry names first** (which accounts exist), and reveal or export only the selected ones. | Needs the user's login password |
+| **Firefox saved logins** (`logins.json` + `key4.db`) | Decrypted and shown (works whenever there's no primary password) | Same |
+| **Chromium-family saved logins** (Chrome, Brave, Edge, Vivaldi, Opera, Steam's and Discord's embedded Chromium) | Decrypted and shown. With an **unlocked session**, the key comes from the user's keyring ("Chrome Safe Storage" etc.) via the Secret Service, run *as that user*. | Without a keyring, Chromium uses a fixed fallback key, so it's decryptable. With a keyring, it needs the login password. |
+| **GNOME Keyring / KWallet** | Unlocked in a live session, so every entry is dumped and shown in plain text | Needs the user's login password |
 | **Wi-Fi PSKs** | NetworkManager stores them in plaintext (system-wide connections) | Same |
 | **Password managers** | KeePassXC/Bitwarden/1Password/Proton Pass: **detect whether running and unlocked**, then flag: "KeePassXC is OPEN: examine the screen/photograph before shutdown." Note database and keyfile locations. | Database files for the lab |
 | **System login hashes** (`/etc/shadow`) | Collect | Crack in the lab. **Login password is often reused as the LUKS passphrase.** Modern distros use yescrypt (slow; John the Ripper handles it). |
 | **LUKS headers** | Save a header copy for every LUKS volume (a few MB) | Offline attack in the lab. LUKS1 is well supported. LUKS2/Argon2id is slower, with newer tooling. |
-| **Plaintext credential files** | `~/.git-credentials`, `~/.netrc`, `~/.pgpass`, `~/.docker/config.json`, `~/.aws/credentials`, `~/.smbcredentials`, CIFS credential files in `/etc`, `rclone.conf` (reversible), VPN configs | Same |
+| **Plaintext credential files** | `~/.git-credentials`, `~/.netrc`, `~/.pgpass`, `~/.docker/config.json` (base64 decoded), `~/.aws/credentials`, `~/.smbcredentials`, CIFS credential files in `/etc`, `rclone.conf` ("obscured" passwords decoded), VPN configs | Same |
 | **Passwords typed on the command line** | Shell history patterns: `cryptsetup … --key-file`, `veracrypt … -p`/`--password`, `7z -p`, `openssl … -pass pass:`, `sshpass -p`, `mysql -p…`, `curl -u`, `echo … \| sudo -S` | Same |
 | **Notes and "passwords.txt"** | File-name and content keyword hits: `password`, `passphrase`, `luks`, `veracrypt`, `seed`, `recovery`. Sticky-notes apps. | Same |
 | **SSH / GPG private keys** | Collect (often unencrypted) | Same |
-| **Session tokens** (Discord, Steam, browser cookies) | **Flag presence only.** Using a token to get into an account is a separate legal question. | — |
+| **Session tokens** (Discord, Steam, browser cookies for key services) | Extracted and shown | Same, where not keyring-protected |
 
-### 8.2 Legal guardrails (built into the UI)
-- Credential **decryption** (browser logins, keyring secrets) sits behind an **explicit, logged opt-in** that confirms authority ("Authority covers stored credentials: Yes/No"). The default is **discover and list, don't decrypt**.
-- Shown credentials are masked by default, with a click to reveal (and that's logged).
-- **Have your prosecutor/legal sign off on this section before field use.**
+### 8.2 The Credentials panel
+- **One consolidated plain-text table** of everything found: source (app/file), OS user, service/URL, username, password or secret, and when it was last used/changed where known. You can sort and filter it, and click through to the source file.
+- **Saved automatically.** The credentials table is in the mandatory save set (§6.3), as CSV + in the report.
+- **Wordlist export:** every recovered password plus variants (usernames, Wi-Fi PSKs, passphrases from history and notes) is written as a **custom wordlist** for attacking LUKS, VeraCrypt, KeePass and `/etc/shadow` in the lab (Hashcat, John, Passware). Password reuse is the most common way back into an encrypted dead box.
+- **The Access Assessment links to it:** "22 credentials recovered → wordlist ready for the LUKS header."
 
 ---
 
@@ -388,9 +392,8 @@ Each release runs against the corpus. Results feed the **validation report**.
 
 ---
 
-## 14. Legal and policy
-- **Memory and credential decryption:** explicit, logged opt-in steps. Get prosecutor/legal sign-off on §5 and §8 before field use.
-- **Remote and cloud data** (mounted shares, rclone remotes, logged-in sessions, tokens): flag, don't access, by default.
+## 14. Handling
+- **Remote and cloud locations** (mounted shares, rclone remotes, sync folders) are flagged separately in the results, so it's clear what's local and what's off-device. The tool itself never connects out to any service.
 - **Examiner wellness:** blurred gallery, no autoplay.
 - **Neutral presentation:** the dashboard shows exculpatory context as well (multiple users, remote access software, malware indicators).
 
@@ -414,10 +417,9 @@ So your later audit is a review rather than an excavation:
 |---|---|---|
 | O1 | Write the **audit log + session journal** to the drive continuously, from the start? (§6.4) | **Yes**, for chain of custody and crash recovery. Evidence itself still saves at the end. |
 | O2 | Should the report list **all findings**, including those not selected? (§6.3) | **Yes**, marked "seen, not exported". More defensible. |
-| O3 | Credential decryption on scene: **list-only by default**, decrypt on opt-in? (§8.2) | Yes, pending your legal sign-off |
-| O4 | Keep-awake inhibitor during the run? (§5.1) | Yes, logged |
-| O5 | Windows build for lab use (images/collections) in v1? | Yes if the spike picks dissect |
-| O6 | Name | Your call |
+| O3 | Keep-awake inhibitor during the run? (§5.1) | Yes, logged |
+| O4 | Windows build for lab use (images/collections) in v1? | Yes if the spike picks dissect |
+| O5 | Name | Your call |
 
 ---
 
@@ -426,9 +428,9 @@ So your later audit is a review rather than an excavation:
 | Phase | Scope |
 |---|---|
 | **0. Foundations** | Reference corpus (CachyOS, Ubuntu, Fedora+TPM, Pop!_OS, Bazzite), engine spike (Btrfs, LUKS2 tokens, ext4, E01), BTF-based symbol test for memory, artifact schema |
-| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, credential discovery (list-only), core artifacts, preview cache, select + save + verify, audit log, HTML report |
+| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, **credential extraction + decryption (plain text) + wordlist**, core artifacts, preview cache, select + save + verify, audit log, HTML report |
 | **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, session resume |
-| **3. LE content** | Project VIC import + matching + gallery + VICS export, gaming artifacts, comms, P2P, crypto, Btrfs snapshot previews, credential decryption (opt-in) |
+| **3. LE content** | Project VIC import + matching + gallery + VICS export, gaming artifacts, comms, P2P, crypto, Btrfs snapshot previews |
 | **4. Dead box** | Mounted paths, E01/raw images, LUKS with key/passphrase, dual-disk systems, Windows lab build |
 | **5. Breadth** | TUI fallback, Nobara/SteamOS/Garuda/Mint specifics, UAC ingest, aarch64 |
 | **6. Release** | Validation report, SBOM, user guide, training scenario, **audit package** |
@@ -445,5 +447,4 @@ So your later audit is a review rather than an excavation:
 | Live files change between triage and save | Hash both times, record both, explain in the report |
 | App crash or battery loss before save | Continuous audit log + session journal (O1), resume |
 | Distro drift (rolling releases, immutable layouts) | Templated paths, profiler-driven definitions, regular corpus refresh |
-| Legal challenge to credential handling | Opt-in, logged, masked by default, legal sign-off |
 | Court challenge to methodology | Corpus validation, documented footprint, audit package (§15) |
