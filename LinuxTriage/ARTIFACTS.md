@@ -191,8 +191,8 @@ All Chromium-family browsers share formats. Check native, **[snap]** and **[flat
 | **USB device history Q** | Kernel messages in `kern.log`/`syslog`/`messages` [rot] and the journal: "New USB device found, idVendor/idProduct", "Product:", "Manufacturer:", "SerialNumber:" | Linux has no registry: **logs are the only record**, and they rotate |
 | Mount history | journal (udisks2), `/media/<user>/<label>` folders left behind, GVfs metadata, thumbnails/recents pointing to `/media/...` | What was opened from removable media |
 | udisks2 state | `/var/lib/udisks2/` | Device records |
-| **iPhone/iPad pairing** | `/var/lib/lockdown/*.plist` (libimobiledevice) | **Paired iOS devices by UDID.** Seize the phone too. |
-| Android | `~/.android/adbkey*` (ADB used), `~/.config/android-file-transfer/`, MTP mounts in journal | Phone data transfer |
+| **iPhone/iPad pairing** | `/var/lib/lockdown/*.plist` (libimobiledevice) | **Paired iOS devices by UDID.** Seize the phone too. **Save the pairing records for the mobile examiner**, since they can give trusted access to that phone (PLANNING §8.3). |
+| Android | `~/.android/adbkey*` (ADB used), `~/.config/android-file-transfer/`, MTP mounts in journal | Phone data transfer. The ADB key may already be trusted by the suspect's phone, so **save it** (PLANNING §8.3). |
 | KDE Connect / GSConnect | `~/.config/kdeconnect/`, `~/.config/gsconnect/` (paired phones: names, IDs) | Linked phones |
 | Bluetooth | `/var/lib/bluetooth/<adapter>/<device>/info` (name, class, link key, last seen) | Paired devices |
 | Printers | `/etc/cups/printers.conf` | (See §17) |
@@ -302,7 +302,7 @@ Gaming machines are a large share of our targets (CachyOS, Bazzite, Nobara, Stea
 | Steam Deck specifics | User `deck`, `/home/deck/`, SD-card libraries `/run/media/…` | Often no sudo password (memory sidelined) |
 
 ## 22. Credentials and access recovery
-The answer to "can we get back in?" See PLANNING §7–§8. **Everything recoverable is decrypted, shown in plain text during triage, saved out, and added to the lab wordlist.**
+The answer to "can we get back in?" See PLANNING §7–§8. **Everything recoverable is decrypted, shown in plain text during triage, and added to the case credential pool right away**, so it can be tried on the next device at the scene (PLANNING §8.3).
 
 | Artifact | Location(s) | Live | Dead box / lab |
 |---|---|---|---|

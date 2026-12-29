@@ -107,7 +107,8 @@ You said memory first, and memory **is** the first collection step. Step 2 is a 
 |---|---|
 | Already running as root | Proceed |
 | Passwordless sudo (`NOPASSWD`) | `sudo -n true` succeeds silently, so proceed |
-| Suspect provides the password, or it's known | Examiner types it into the tool's prompt (never logged, only "sudo via password" is recorded) |
+| **A password from the case credential pool** (found on another device at this scene, §8.3) | The tool ranks pool passwords for this user (same username, matching names, most reused) and tries the **top candidates, capped at 2 attempts**. Some systems lock the account after ~3 failures (`pam_faillock`), and failures land in the auth log, so it never sprays the whole pool. |
+| Suspect provides the password, or it's known | Examiner types it into the tool's prompt. It's added to the case pool. |
 | Graphical session with polkit | Offer `pkexec` |
 | None of these (e.g. Steam Deck with no password set) | **Non-root mode.** Memory sidelined. The report lists exactly what couldn't be reached. |
 
@@ -118,7 +119,7 @@ You said memory first, and memory **is** the first collection step. Step 2 is a 
 ### 5.1 Behavior
 - **Tool:** AVML (Microsoft, MIT licence, static binary, no kernel module needed). We bundle it on the drive.
 - **First collection step** when root is available.
-- **Streams straight to the destination drive.** Memory can't wait for the save-at-the-end step, because it's too big to hold anywhere else. This is one of the two exceptions to "save last" (see §6.4).
+- **Streams straight to the destination drive.** Memory can't wait for the save-at-the-end step, because it's too big to hold anywhere else. This is one of the exceptions to "save last" (see §6.4).
 - **Compression on** (AVML's snappy option) to cut the write time over USB. We convert it for Volatility in the lab.
 - **Hash** while writing (SHA-256 + MD5), and record the hashes in the audit log.
 - **Keep-awake:** while memory is captured, the tool holds a sleep/lock inhibitor so the screen doesn't lock mid-capture. This is a small, logged change to system state. Losing the session to a screen lock is far worse.
@@ -181,11 +182,12 @@ These are mandatory and can't be deselected:
 - Kernel symbol material (§5.3)
 - **The triage report listing *everything found*, including what wasn't selected, marked "exported" or "seen, not exported."** This is the more defensible approach: if defense asks "what did you see and leave behind?", it's documented. *(Recommendation. Confirm in §16.)*
 
-### 6.4 The two exceptions to "save last"
+### 6.4 The three exceptions to "save last"
 1. **The memory image** has to stream to the drive as it's captured (§5.1).
 2. **The audit log and a small session journal** should be written to the drive continuously, from the moment the case is set up. *(Recommendation. Confirm in §16.)* Two reasons:
    - **Chain of custody survives a crash.** If the laptop battery dies, the app crashes, or someone pulls the drive, there's still a record of everything done to the system up to that moment.
    - **Resume.** The session journal holds findings and selections only, no evidence. If the app crashes, it can reopen the session without re-running triage.
+3. **Credentials go into the case credential pool the moment they're found** (§8.3). They're small, and the whole point is to use them on the *next* device while you're still on scene. Waiting until this device's session closes would defeat that.
 
 ### 6.5 Closing guard
 - Closing with unsaved selections → **"Save now / Close without saving (logged with reason) / Cancel."**
@@ -257,6 +259,41 @@ Same approach as OSTriage: **find them, decrypt them, show them in plain text du
 
 ---
 
+### 8.3 Case credential pool (cross-device, on scene)
+Credentials found on one device often unlock the others at the same scene. So credentials belong to the **case**, not to one device.
+
+**How it works**
+- **One pool per case**, stored on the task force drive at the case level (`cases/<case#>/credentials/`) and written as soon as each credential is found.
+- **Every device triaged afterwards loads the pool automatically.** The case setup screen shows: *"Case pool: 37 credentials from 2 devices (Item 1 laptop, Item 3 NAS)."*
+- **Manual entries go in too:** a PIN the suspect gave, a password on a sticky note on the monitor, a Wi-Fi password from the router label. Each is tagged with where it came from.
+- **Each credential carries its provenance:** found on which item, which file and record, and when. When a credential later unlocks something, the audit log records **which credential (by ID) unlocked what**, so the report can show the chain "password from Item 1's Firefox → unlocked Item 2's sudo → memory captured."
+
+**Where the tool uses the pool automatically (on the next Linux device)**
+| Target | How | Notes |
+|---|---|---|
+| **sudo** on a live box | Ranked candidates, max 2 attempts (§4) | Gets you root, and with it memory capture |
+| **LUKS volumes** (locked disks, images, a powered-off second machine's drive) | Test each pool password against the LUKS header **offline and read-only**: nothing is written, and the source can't be locked out | A hit opens the volume for triage |
+| **VeraCrypt containers** found on this device | Same, against the header | Same |
+| **KeePassXC / KeePass databases** | Try pool passwords and any keyfiles found | **Cascades:** an opened vault adds its entries to the pool |
+| **GNOME Keyring / KWallet files** (dead box) | Try pool passwords (the login password usually unlocks them) | Cascades, same as above |
+| **`/etc/shadow` hashes** | Quick check of pool passwords against the hash (single attempts, not cracking) | Confirms a user's login password, which is often the LUKS passphrase too |
+
+**What the tool points out for devices it can't run on** (phones, routers, NAS boxes, Windows machines)
+| Found here | Use on scene |
+|---|---|
+| **iPhone pairing records** (`/var/lib/lockdown/*.plist`) | Pairing records for the suspect's iPhone. Mobile forensic tools can use these to get trusted access to the paired phone. **Save them and hand them to your mobile examiner.** |
+| **Android ADB keys** (`~/.android/adbkey`) | This computer's key may already be authorized on the suspect's Android phone, which allows ADB access without the on-phone prompt |
+| **SSH keys + `known_hosts` / `~/.ssh/config`** | Keys and hostnames for other machines (NAS, servers, Raspberry Pi) |
+| **Wi-Fi PSKs, router logins** (browser-saved logins for `192.168.x.x`) | Router admin access: connected-device list (**other devices on scene**), DHCP leases |
+| **NAS / Synology / QNAP logins** (browser, rclone, SMB credentials files) | Into the NAS |
+| **Apple ID / Google / Microsoft account names** | Phone and cloud account identities. Microsoft accounts may hold BitLocker recovery keys. |
+| **Phone PINs or patterns in notes/files** | Keyword hits on `pin`, `passcode`, `pattern`, 4–6 digit strings near those words |
+
+**Exports for other tools** (`cases/<case#>/credentials/`):
+- `credentials.csv`: the full plain-text table, with provenance
+- `wordlist.txt`: all passwords plus simple variants, for Hashcat/John/Passware/mobile tools
+- `pairing_records/`, `adb_keys/`, `ssh_keys/`: ready to hand to the mobile or lab examiner
+
 ## 9. Project VIC hash matching
 
 - **Import in the lab, not on scene.** VICS JSON files can be very large. A one-time import on the workstation compiles them into a compact lookup index on the drive. The index records each source file's name, date, record count and hash, and the **report states which hash set version was used**.
@@ -310,6 +347,10 @@ Still a spike: **Fox-IT dissect** (leaning; AGPL is fine per D1) vs **dfVFS/liby
 
 ### 11.3 Output on the task force drive
 ```
+<destination>/cases/<case#>/
+  credentials/             ← CASE-LEVEL pool, shared by every device (§8.3)
+    credentials.csv  wordlist.txt  pairing_records/  adb_keys/  ssh_keys/
+    pool.audit.log         ← what was added, from where, and what each credential unlocked
 <destination>/cases/<case#>/<item#>_<hostname>_<UTC>/
   case_info.json
   audit.log                ← written continuously from case setup
@@ -428,8 +469,8 @@ So your later audit is a review rather than an excavation:
 | Phase | Scope |
 |---|---|
 | **0. Foundations** | Reference corpus (CachyOS, Ubuntu, Fedora+TPM, Pop!_OS, Bazzite), engine spike (Btrfs, LUKS2 tokens, ext4, E01), BTF-based symbol test for memory, artifact schema |
-| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, **credential extraction + decryption (plain text) + wordlist**, core artifacts, preview cache, select + save + verify, audit log, HTML report |
-| **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, session resume |
+| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, **credential extraction + decryption (plain text) + case credential pool + wordlist**, pool used for sudo, core artifacts, preview cache, select + save + verify, audit log, HTML report |
+| **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, session resume, pool panel (manual entries, provenance, "what it unlocked") |
 | **3. LE content** | Project VIC import + matching + gallery + VICS export, gaming artifacts, comms, P2P, crypto, Btrfs snapshot previews |
 | **4. Dead box** | Mounted paths, E01/raw images, LUKS with key/passphrase, dual-disk systems, Windows lab build |
 | **5. Breadth** | TUI fallback, Nobara/SteamOS/Garuda/Mint specifics, UAC ingest, aarch64 |
