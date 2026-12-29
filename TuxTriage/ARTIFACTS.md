@@ -1,4 +1,4 @@
-# Linux Triage: Artifact Catalog (draft v0.2)
+# TuxTriage: Artifact Catalog (draft v0.3)
 
 The working list of what the tool should collect and parse, grouped by investigative question. It feeds directly into the YAML artifact definitions (see [PLANNING.md](PLANNING.md) §11.4).
 
@@ -302,7 +302,7 @@ Gaming machines are a large share of our targets (CachyOS, Bazzite, Nobara, Stea
 | Steam Deck specifics | User `deck`, `/home/deck/`, SD-card libraries `/run/media/…` | Often no sudo password (memory sidelined) |
 
 ## 22. Credentials and access recovery
-The answer to "can we get back in?" See PLANNING §7–§8. **Everything recoverable is decrypted, shown in plain text during triage, and added to the case credential pool right away**, so it can be tried on the next device at the scene (PLANNING §8.3).
+The answer to "can we get back in?" See PLANNING §7–§8. **Like OSTriage: it runs and displays, with no extra steps.** Everything recoverable is decrypted and shown in plain text during triage, then saved at close in the scan report and the case credential pool, ready for the next device at the scene (PLANNING §8.3).
 
 | Artifact | Location(s) | Live | Dead box / lab |
 |---|---|---|---|

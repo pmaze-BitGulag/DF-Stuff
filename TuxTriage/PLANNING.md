@@ -1,7 +1,7 @@
-# Linux Triage Tool: Planning Document
+# TuxTriage: Planning Document
 
-**Status:** Planning, v0.2 (updated with the first round of decisions)
-**Working name:** LinuxTriage (placeholder)
+**Status:** Planning, v0.3
+**Name:** TuxTriage
 **Companion doc:** [ARTIFACTS.md](ARTIFACTS.md), the artifact catalog
 
 ---
@@ -33,6 +33,11 @@ The dashboard is literally organized around these three questions.
 | D5 | Workflow | **Triage → preview cache → examiner selects → save to the task force drive as the last step before closing** | 2026-12-29 |
 | D6 | Priority distros | **CachyOS, Ubuntu, Fedora, Pop!_OS, Bazzite**, then Nobara, SteamOS (Steam Deck), Garuda, Mint | 2026-12-29 |
 | D7 | Scope | Triage only, no full exam. Built to be **audited** later (§15). | 2026-12-29 |
+| D8 | Credentials | **Like OSTriage: runs and displays, no extra steps.** Saved at close as part of the scan report. | 2026-12-29 |
+| D9 | Audit log | **Basic, not granular.** Written with the report at close. | 2026-12-29 |
+| D10 | Report contents | **What was found** (summary) **+ what was tagged and exported.** No "seen, not exported" list. Deep review happens later. | 2026-12-29 |
+| D11 | Keep-awake | **Yes**, for the whole run | 2026-12-29 |
+| D12 | Name | **TuxTriage** | 2026-12-29 |
 
 **What D1 means for licensing:** if we build on Fox-IT's `dissect` (AGPL-3.0), each task force member who receives the tool must also be able to get the source code. Since we'd share the source with them anyway, that's no obstacle. The engine choice stays open until the spike (§11.2).
 
@@ -119,10 +124,10 @@ You said memory first, and memory **is** the first collection step. Step 2 is a 
 ### 5.1 Behavior
 - **Tool:** AVML (Microsoft, MIT licence, static binary, no kernel module needed). We bundle it on the drive.
 - **First collection step** when root is available.
-- **Streams straight to the destination drive.** Memory can't wait for the save-at-the-end step, because it's too big to hold anywhere else. This is one of the exceptions to "save last" (see §6.4).
+- **Streams straight to the destination drive.** Memory can't wait for the save-at-the-end step, because it's too big to hold anywhere else. This is the only exception to "save last" (§6.4).
 - **Compression on** (AVML's snappy option) to cut the write time over USB. We convert it for Volatility in the lab.
-- **Hash** while writing (SHA-256 + MD5), and record the hashes in the audit log.
-- **Keep-awake:** while memory is captured, the tool holds a sleep/lock inhibitor so the screen doesn't lock mid-capture. This is a small, logged change to system state. Losing the session to a screen lock is far worse.
+- **Hash** while writing (SHA-256 + MD5). The hashes go in the report.
+- **Keep-awake (D11):** from start to close, the tool holds a sleep/screen-lock inhibitor so the session doesn't lock mid-run. It's released when the tool closes and noted in the report.
 - **Time estimate up front:** "48 GB RAM → about 6–10 min to this drive." Measured at the start, then updated live.
 
 ### 5.2 Failure → sidelined
@@ -174,24 +179,20 @@ For each selected item:
 
 ### 6.3 Always saved, whatever is selected
 These are mandatory and can't be deselected:
-- Case info, the audit log, and the system summary (identity, users, disks)
+- Case info, the basic audit log (§10), and the system summary (identity, users, disks)
 - **The Access Assessment** (§7)
 - **The Credentials table and wordlist** (§8)
 - The volatile snapshot (processes, network, mounts): small, and gone once the machine is off
 - The memory image, if captured (already on the drive)
 - Kernel symbol material (§5.3)
-- **The triage report listing *everything found*, including what wasn't selected, marked "exported" or "seen, not exported."** This is the more defensible approach: if defense asks "what did you see and leave behind?", it's documented. *(Recommendation. Confirm in §16.)*
+- **The scan report (D10):** a summary of **what was found** (by category, with counts and red flags), plus **the items tagged and exported**. Nothing more. The deep review happens later, in the lab.
 
-### 6.4 The three exceptions to "save last"
-1. **The memory image** has to stream to the drive as it's captured (§5.1).
-2. **The audit log and a small session journal** should be written to the drive continuously, from the moment the case is set up. *(Recommendation. Confirm in §16.)* Two reasons:
-   - **Chain of custody survives a crash.** If the laptop battery dies, the app crashes, or someone pulls the drive, there's still a record of everything done to the system up to that moment.
-   - **Resume.** The session journal holds findings and selections only, no evidence. If the app crashes, it can reopen the session without re-running triage.
-3. **Credentials go into the case credential pool the moment they're found** (§8.3). They're small, and the whole point is to use them on the *next* device while you're still on scene. Waiting until this device's session closes would defeat that.
+### 6.4 The only exception to "save last"
+**The memory image** has to stream to the drive as it's captured (§5.1). Everything else, including the credentials and the audit log, is written in the save at close.
 
 ### 6.5 Closing guard
 - Closing with unsaved selections → **"Save now / Close without saving (logged with reason) / Cancel."**
-- Nothing selected → "Save mandatory items only?" The audit log and report are always written.
+- Nothing selected → "Save mandatory items only?" The report, credentials and audit log are always written.
 - After saving, a one-screen **receipt**: item count, total size, hash of the manifest, and the destination path. The examiner can photograph it for their notes.
 
 ---
@@ -253,7 +254,8 @@ Same approach as OSTriage: **find them, decrypt them, show them in plain text du
 
 ### 8.2 The Credentials panel
 - **One consolidated plain-text table** of everything found: source (app/file), OS user, service/URL, username, password or secret, and when it was last used/changed where known. You can sort and filter it, and click through to the source file.
-- **Saved automatically.** The credentials table is in the mandatory save set (§6.3), as CSV + in the report.
+- **No extra steps (D8).** It runs as part of triage and shows the results, like OSTriage.
+- **Saved at close as part of the scan report**, plus a CSV.
 - **Wordlist export:** every recovered password plus variants (usernames, Wi-Fi PSKs, passphrases from history and notes) is written as a **custom wordlist** for attacking LUKS, VeraCrypt, KeePass and `/etc/shadow` in the lab (Hashcat, John, Passware). Password reuse is the most common way back into an encrypted dead box.
 - **The Access Assessment links to it:** "22 credentials recovered → wordlist ready for the LUKS header."
 
@@ -263,10 +265,10 @@ Same approach as OSTriage: **find them, decrypt them, show them in plain text du
 Credentials found on one device often unlock the others at the same scene. So credentials belong to the **case**, not to one device.
 
 **How it works**
-- **One pool per case**, stored on the task force drive at the case level (`cases/<case#>/credentials/`) and written as soon as each credential is found.
-- **Every device triaged afterwards loads the pool automatically.** The case setup screen shows: *"Case pool: 37 credentials from 2 devices (Item 1 laptop, Item 3 NAS)."*
+- **One pool per case**, stored on the task force drive at the case level (`cases/<case#>/credentials/`). Each device's credentials are added to it **when that device's scan is saved at close**.
+- **Every device triaged afterwards, under the same case #, loads the pool automatically**, with no extra steps. The case setup screen shows: *"Case pool: 37 credentials from 2 devices (Item 1 laptop, Item 3 NAS)."*
 - **Manual entries go in too:** a PIN the suspect gave, a password on a sticky note on the monitor, a Wi-Fi password from the router label. Each is tagged with where it came from.
-- **Each credential carries its provenance:** found on which item, which file and record, and when. When a credential later unlocks something, the audit log records **which credential (by ID) unlocked what**, so the report can show the chain "password from Item 1's Firefox → unlocked Item 2's sudo → memory captured."
+- **Each credential carries its provenance:** found on which item, which file and record, and when. When a credential later unlocks something, the report notes **which credential unlocked what**, showing the chain "password from Item 1's Firefox → unlocked Item 2's sudo → memory captured."
 
 **Where the tool uses the pool automatically (on the next Linux device)**
 | Target | How | Notes |
@@ -308,10 +310,10 @@ Credentials found on one device often unlock the others at the same scene. So cr
 
 ## 10. Forensic soundness (unchanged principles, updated details)
 1. **Read-only source access.** Images are parsed in user space. Mounted paths are checked for `ro` + journal-replay safety (ext4 `noload`, XFS `norecovery`; Btrfs mounted read-only can still be at risk, so check `ro,norecovery`/`rescue=nologreplay`). Live: `O_RDONLY` + `O_NOATIME` (as root).
-2. **The target gets no writes**, except the logged keep-awake inhibitor (§5.1) and the unavoidable USB plug-in traces. We record **our drive's serial, VID/PID and plug-in time** so later examiners can separate our footprint from the suspect's.
+2. **The target gets no writes**, except the keep-awake inhibitor (§5.1) and the unavoidable USB plug-in traces. We record **our drive's serial, VID/PID and plug-in time** so later examiners can separate our footprint from the suspect's.
 3. **Hashes:** SHA-256 + MD5 + SHA-1, at triage time and at save time (§6.2).
 4. **Manifest:** original path, inode, size, mode, uid/gid, MACB including crtime (via `statx`), and xattrs. This preserves Linux metadata on exFAT/NTFS drives.
-5. **Audit log:** append-only, hash-chained, UTC, written continuously to the destination (§6.4).
+5. **Audit log (D9): basic, not granular.** Start/end times (UTC), examiner, tool version, privilege method, memory result (captured or sidelined + reason), profile run, items saved, and the destination. Written with the report at close.
 6. **Clock:** target time vs an examiner-entered trusted time, with the offset recorded.
 7. **Tool identity** in every report: version, artifact-definition version, binary hash, hash-set version.
 
@@ -350,18 +352,16 @@ Still a spike: **Fox-IT dissect** (leaning; AGPL is fine per D1) vs **dfVFS/liby
 <destination>/cases/<case#>/
   credentials/             ← CASE-LEVEL pool, shared by every device (§8.3)
     credentials.csv  wordlist.txt  pairing_records/  adb_keys/  ssh_keys/
-    pool.audit.log         ← what was added, from where, and what each credential unlocked
 <destination>/cases/<case#>/<item#>_<hostname>_<UTC>/
   case_info.json
-  audit.log                ← written continuously from case setup
-  session.journal          ← findings + selections (resume after crash), no evidence
+  audit.log                ← basic, written at close
   memory/                  ← streamed during step 3: image, hashes, kernel symbol material
   volatile/                ← mandatory
   access_assessment.json   ← mandatory
   luks_headers/            ← mandatory (small)
   collected/               ← selected items, paths preserved (tar or folder tree)
   manifest.jsonl           ← every saved item: triage hash, save hash, original metadata
-  report/report.html       ← all findings, marked exported / seen-not-exported
+  report/report.html       ← what was found + tagged/exported items + credentials
   exports/                 ← CSV/XLSX, VICS JSON
   SHA256SUMS               ← last thing written
 ```
@@ -456,11 +456,7 @@ So your later audit is a review rather than an excavation:
 
 | # | Question | Recommendation |
 |---|---|---|
-| O1 | Write the **audit log + session journal** to the drive continuously, from the start? (§6.4) | **Yes**, for chain of custody and crash recovery. Evidence itself still saves at the end. |
-| O2 | Should the report list **all findings**, including those not selected? (§6.3) | **Yes**, marked "seen, not exported". More defensible. |
-| O3 | Keep-awake inhibitor during the run? (§5.1) | Yes, logged |
-| O4 | Windows build for lab use (images/collections) in v1? | Yes if the spike picks dissect |
-| O5 | Name | Your call |
+| O1 | Windows build for lab use (images/collections) in v1? | Yes if the spike picks dissect |
 
 ---
 
@@ -469,8 +465,8 @@ So your later audit is a review rather than an excavation:
 | Phase | Scope |
 |---|---|
 | **0. Foundations** | Reference corpus (CachyOS, Ubuntu, Fedora+TPM, Pop!_OS, Bazzite), engine spike (Btrfs, LUKS2 tokens, ext4, E01), BTF-based symbol test for memory, artifact schema |
-| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, **credential extraction + decryption (plain text) + case credential pool + wordlist**, pool used for sudo, core artifacts, preview cache, select + save + verify, audit log, HTML report |
-| **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, session resume, pool panel (manual entries, provenance, "what it unlocked") |
+| **1. Live core (CLI)** | Case setup, privilege ladder, instant snapshot, **memory capture with sidelining**, volatile collection, **Access Assessment**, **credential extraction + decryption (plain text) + case credential pool + wordlist**, pool used for sudo, core artifacts, preview cache, select + save + verify, basic audit log, keep-awake, HTML scan report |
+| **2. GUI** | Three-question dashboard, previews, selection basket, Save & Close guard, pool panel (manual entries, provenance, "what it unlocked") |
 | **3. LE content** | Project VIC import + matching + gallery + VICS export, gaming artifacts, comms, P2P, crypto, Btrfs snapshot previews |
 | **4. Dead box** | Mounted paths, E01/raw images, LUKS with key/passphrase, dual-disk systems, Windows lab build |
 | **5. Breadth** | TUI fallback, Nobara/SteamOS/Garuda/Mint specifics, UAC ingest, aarch64 |
@@ -486,6 +482,6 @@ So your later audit is a review rather than an excavation:
 | Kernel lockdown blocks memory | Detect up front, sideline cleanly, rely on other access paths |
 | Huge game folders slow hashing | Default exclusions, user folders first, background hashing |
 | Live files change between triage and save | Hash both times, record both, explain in the report |
-| App crash or battery loss before save | Continuous audit log + session journal (O1), resume |
+| App crash or battery loss before save | Keep the laptop on power. Keep-awake stops sleep. The memory image is already on the drive. |
 | Distro drift (rolling releases, immutable layouts) | Templated paths, profiler-driven definitions, regular corpus refresh |
 | Court challenge to methodology | Corpus validation, documented footprint, audit package (§15) |
