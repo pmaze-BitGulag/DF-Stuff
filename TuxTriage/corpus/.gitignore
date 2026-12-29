@@ -1,0 +1,3 @@
+downloads/*
+!downloads/README.txt
+out/

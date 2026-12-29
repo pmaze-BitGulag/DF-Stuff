@@ -1,0 +1,188 @@
+{
+  "@odata.context": "http://github.com/VICSDATAMODEL/ProjectVic/DataModels/2.0.xml/CUSTOM/$metadata#Cases",
+  "value": [
+    {
+      "CaseNumber": "TUXCORPUS-TEST",
+      "SourceApplicationName": "TuxTriage corpus builder",
+      "SourceApplicationVersion": "0.1",
+      "Media": [
+        {
+          "MediaID": 1,
+          "Category": 1,
+          "MD5": "A3D85F3A087E17CB425294F78E641892",
+          "SHA1": "F92EFF0370FACA4407AB79E17E5A62872F3F4C07",
+          "MediaSize": 8289,
+          "Name": "known_01.png",
+          "RelativeFilePath": "known\\known_01.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 2,
+          "Category": 1,
+          "MD5": "78691115A0ABEE0ACC5346D434B7E8DF",
+          "SHA1": "7F4008E796FFCDBF85AB7A587ED1D9E23A60E3EE",
+          "MediaSize": 9015,
+          "Name": "known_02.png",
+          "RelativeFilePath": "known\\known_02.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 3,
+          "Category": 1,
+          "MD5": "EA3AE51687D6AC441D7C31B8387B32E9",
+          "SHA1": "8E5A6BA8B51879E74F124165713C2F99ED2394C9",
+          "MediaSize": 7299,
+          "Name": "known_03.png",
+          "RelativeFilePath": "known\\known_03.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 4,
+          "Category": 1,
+          "MD5": "CEB0C97A2C1545B1EDD13C1BB7641951",
+          "SHA1": "8F9D48D520D26094B8CD2F93E18F2A6F028BF6CF",
+          "MediaSize": 9930,
+          "Name": "known_04.png",
+          "RelativeFilePath": "known\\known_04.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 5,
+          "Category": 1,
+          "MD5": "D5785FC88238A3738212A2ADC5330FC8",
+          "SHA1": "05D2E60E244A2C89648410ED82410FE3F4D5C5A1",
+          "MediaSize": 10373,
+          "Name": "known_05.png",
+          "RelativeFilePath": "known\\known_05.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 6,
+          "Category": 1,
+          "MD5": "04C41F65E7A0D99C9256C3E7E74E3AE1",
+          "SHA1": "534285BE8AD68ED6C04794614D41BA8DA1E76F3F",
+          "MediaSize": 9248,
+          "Name": "known_06.png",
+          "RelativeFilePath": "known\\known_06.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 7,
+          "Category": 1,
+          "MD5": "4DA8044F636027B45BA68B5FB6EC99AA",
+          "SHA1": "DDD4356560AB71660905921075FE2BD9FD0F0A74",
+          "MediaSize": 11523,
+          "Name": "known_07.png",
+          "RelativeFilePath": "known\\known_07.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 8,
+          "Category": 1,
+          "MD5": "B16F2C0E7BD59E6656E5C68402F172B6",
+          "SHA1": "279589B962747A9C79FE20AA96ED560786AEA2FB",
+          "MediaSize": 12018,
+          "Name": "known_08.png",
+          "RelativeFilePath": "known\\known_08.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 9,
+          "Category": 2,
+          "MD5": "6ACE45E5D4FC12C42D486EA9175DFBF7",
+          "SHA1": "AADE844722F09BB66183D2C0E4DAFC65E5FB3607",
+          "MediaSize": 10673,
+          "Name": "known_09.png",
+          "RelativeFilePath": "known\\known_09.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 10,
+          "Category": 2,
+          "MD5": "261B7979F90FE8093869FEDC2E42D041",
+          "SHA1": "FED5C1F5C2710FD8B4949CE2FF4F80EF20B2C4C5",
+          "MediaSize": 13292,
+          "Name": "known_10.png",
+          "RelativeFilePath": "known\\known_10.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 11,
+          "Category": 2,
+          "MD5": "D2C1BA0B4E91137D78C6AE433C10210F",
+          "SHA1": "21E4DC2050E7C780BFA84F9A3A5354723AC88F6A",
+          "MediaSize": 13299,
+          "Name": "known_11.png",
+          "RelativeFilePath": "known\\known_11.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 12,
+          "Category": 2,
+          "MD5": "31646327FFC27BE5D33960A7B6E025B5",
+          "SHA1": "DC8D7B4BCB7DE669DFDDC494236D5B02207EE809",
+          "MediaSize": 12719,
+          "Name": "known_12.png",
+          "RelativeFilePath": "known\\known_12.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 13,
+          "Category": 3,
+          "MD5": "F91300D1E3F241B9AEC7E504A2F018B4",
+          "SHA1": "48854F80CC0EFD13AE5350C6626EDDEB487845F7",
+          "MediaSize": 13426,
+          "Name": "known_13.png",
+          "RelativeFilePath": "known\\known_13.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 14,
+          "Category": 3,
+          "MD5": "601085289670D14A363CC1190DCF86BC",
+          "SHA1": "2E30610D7CB1258D232D6C0A3E04F8460F63636A",
+          "MediaSize": 13659,
+          "Name": "known_14.png",
+          "RelativeFilePath": "known\\known_14.png",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 15,
+          "Category": 3,
+          "MD5": "49DBEE92E9D4F04699388E527F442164",
+          "SHA1": "D73C4B90B3C652D42BC8E43313E645FA6779BE3C",
+          "MediaSize": 230454,
+          "Name": "known_15.bmp",
+          "RelativeFilePath": "known\\known_15.bmp",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        },
+        {
+          "MediaID": 16,
+          "Category": 3,
+          "MD5": "D2996ADCC5E42430003C5A55A39B5858",
+          "SHA1": "7D2624B60BACCFCE735E0A35552204621A634174",
+          "MediaSize": 230454,
+          "Name": "known_16.bmp",
+          "RelativeFilePath": "known\\known_16.bmp",
+          "IsPrecategorized": true,
+          "Comments": "BENIGN TEST IMAGE - TuxTriage corpus (simulated VIC entry)"
+        }
+      ]
+    }
+  ]
+}

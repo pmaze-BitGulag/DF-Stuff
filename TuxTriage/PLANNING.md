@@ -39,6 +39,8 @@ The dashboard is literally organized around these three questions.
 | D11 | Keep-awake | **Yes**, for the whole run | 2026-12-29 |
 | D12 | Name | **TuxTriage** | 2026-12-29 |
 | D13 | One device = one folder | **Every run saves to its own device folder**, even under the same case #. **Every run requires fresh examiner input** (nothing carried over) and a **must-check "all information verified" box** before the scan can start. | 2026-12-29 |
+| D14 | Hash sets (revised) | **Project VIC (VICS JSON) plus custom sets** (plain hash lists, CSV). Corpus uses a benign simulated set (`corpus/hashsets/`). | 2026-12-29 |
+| D15 | Corpus | **One VM at a time**, starting with **VM01 Ubuntu 24.04 + LUKS** (`corpus/vm01-ubuntu-24.04/`) | 2026-12-29 |
 
 **What D1 means for licensing:** if we build on Fox-IT's `dissect` (AGPL-3.0), each task force member who receives the tool must also be able to get the source code. Since we'd share the source with them anyway, that's no obstacle. The engine choice stays open until the spike (§11.2).
 
@@ -331,8 +333,9 @@ Credentials found on one device often unlock the others at the same scene. So cr
 - `case_wordlist.txt`: this device's passwords **plus the case pool** at the time of the scan (convenience copy, with each entry's source device listed in `credentials.csv`)
 - `pairing_records/`, `adb_keys/`, `ssh_keys/`: ready to hand to the mobile or lab examiner
 
-## 9. Project VIC hash matching
+## 9. Hash matching (Project VIC + custom sets)
 
+- **Formats:** Project VIC VICS JSON (1.x and 2.0 shapes), plus **custom sets**: plain lists (one MD5/SHA-1/SHA-256 per line, type detected by length) and CSV (`hash, hash_type, category, name, comment`). Several sets can be loaded at once, and each hit shows which set matched.
 - **Import in the lab, not on scene.** VICS JSON files can be very large. A one-time import on the workstation compiles them into a compact lookup index on the drive. The index records each source file's name, date, record count and hash, and the **report states which hash set version was used**.
 - **On scene:** files identified as media **by signature** are hashed MD5 + SHA-1 in a single read and looked up instantly. Each hit shows its **VIC category, as defined in the imported set**.
 - **Honest limitation, shown in the UI:** **thumbnail cache and browser cache images are re-encoded copies, so they won't hash-match** the originals in Project VIC. They're still valuable visual leads: the examiner sees them in the gallery and selects them manually.
