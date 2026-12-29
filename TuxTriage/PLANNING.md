@@ -38,6 +38,7 @@ The dashboard is literally organized around these three questions.
 | D10 | Report contents | **What was found** (summary) **+ what was tagged and exported.** No "seen, not exported" list. Deep review happens later. | 2026-12-29 |
 | D11 | Keep-awake | **Yes**, for the whole run | 2026-12-29 |
 | D12 | Name | **TuxTriage** | 2026-12-29 |
+| D13 | One device = one folder | **Every run saves to its own device folder**, even under the same case #. **Every run requires fresh examiner input** (nothing carried over) and a **must-check "all information verified" box** before the scan can start. | 2026-12-29 |
 
 **What D1 means for licensing:** if we build on Fox-IT's `dissect` (AGPL-3.0), each task force member who receives the tool must also be able to get the source code. Since we'd share the source with them anyway, that's no obstacle. The engine choice stays open until the spike (§11.2).
 
@@ -74,8 +75,9 @@ The gamer distros change the picture: **Btrfs is now as important as ext4**, and
 
 ```
  ┌───────────────────────────────────────────────────────────────────────┐
- │ 0. CASE SETUP        case #, item #, examiner, authority, destination  │
- │                      drive (the task force drive) chosen HERE          │
+ │ 0. CASE SETUP        fresh entry EVERY run (§4.1): case #, suspect,    │
+ │                      device, evidence #, location, examiner… +         │
+ │                      destination drive + "verified" checkbox → START   │
  ├───────────────────────────────────────────────────────────────────────┤
  │ 1. PRIVILEGE CHECK   already root? → sudo -n (no prompt)? →            │
  │                      sudo with password (examiner enters it)? →        │
@@ -103,6 +105,37 @@ The gamer distros change the picture: **Btrfs is now as important as ext4**, and
  │                      SHA256SUMS → close                                │
  └───────────────────────────────────────────────────────────────────────┘
 ```
+
+### 4.1 Case setup: required on every run
+Running the same drive on several devices at one scene is the normal workflow. Mixing up two devices' data is the main risk, so **each run starts from a blank form**. Nothing is carried over from the previous run, even under the same case #.
+
+**Fields** (* = required):
+| Field | Notes |
+|---|---|
+| Case number * | Must be retyped on every run, never picked from a list, so a typo shows up instead of silently matching the last case |
+| Suspect name * | "Unknown" allowed, but it must be typed |
+| Device description * | Make, model, color, form factor (e.g. "Black custom tower, NZXT case") |
+| Device serial number | If visible. Shown next to the serials the tool detects (below). |
+| Evidence / item number * | Agency evidence or property tag |
+| Location * | Address, plus the room or position at the scene |
+| Examiner name / ID * | |
+| Agency * | |
+| Legal authority reference | Warrant #, consent, etc. |
+| Notes | Free text (e.g. "screen was on, user logged in") |
+| Date/time | Filled in automatically: target clock **and** examiner-confirmed trusted time |
+
+**Cross-check panel.** Next to the form, the tool shows what it detects on this device: hostname, machine ID, logged-in users, **disk models and serial numbers**, and system/motherboard serial (DMI). The examiner can compare it with the evidence label before verifying. Both the entered and detected identifiers go in the report.
+
+**Must-check box:**
+> ☐ **I have verified that all information above is correct and refers to the device in front of me.**
+
+**START stays disabled** until every required field is filled **and** the box is checked. The report and audit log record the verification, with the time it was checked.
+
+**Destination folder:** created only after START, one per device:
+`cases/<case#>/<evidence#>_<device-description>_<UTC timestamp>/`
+- **Never overwritten or merged.** The timestamp makes every run unique.
+- **Duplicate warning:** if a folder with the same case # **and** evidence # already exists, the tool warns: *"Evidence #4 under case 2026-1187 was already scanned at 14:05 (hostname: gamerig). Is this the same device again?"* The examiner can continue, which creates a new folder, or go back and fix the number.
+- **Mismatch warning:** if the detected hostname or disk serials match a *different* evidence # already scanned in this case, the tool warns that this may be the same device under the wrong number.
 
 ### Why step 2 comes before memory
 You said memory first, and memory **is** the first collection step. Step 2 is a few seconds of reading `/proc` and `/sys`, and the memory step needs it anyway: it has to know the RAM size, whether it fits on the drive, and whether the kernel will even allow a capture. As a bonus, the examiner sees the encryption status **while** the multi-minute memory capture runs, rather than after it. It touches nothing on disk and its effect on memory is negligible next to running AVML itself.
@@ -179,7 +212,7 @@ For each selected item:
 
 ### 6.3 Always saved, whatever is selected
 These are mandatory and can't be deselected:
-- Case info, the basic audit log (§10), and the system summary (identity, users, disks)
+- Case info (all entered fields + detected identifiers + the verification time), the basic audit log (§10), and the system summary (identity, users, disks)
 - **The Access Assessment** (§7)
 - **The Credentials table and wordlist** (§8)
 - The volatile snapshot (processes, network, mounts): small, and gone once the machine is off
@@ -265,7 +298,8 @@ Same approach as OSTriage: **find them, decrypt them, show them in plain text du
 Credentials found on one device often unlock the others at the same scene. So credentials belong to the **case**, not to one device.
 
 **How it works**
-- **One pool per case**, stored on the task force drive at the case level (`cases/<case#>/credentials/`). Each device's credentials are added to it **when that device's scan is saved at close**.
+- **Each device's credentials stay in that device's own folder** (`<device folder>/credentials/`), saved at close with its scan report.
+- **The pool is built by reading them**: at the start of a run, the tool reads the `credentials/` folders of every *other* device already saved under the same case #. Nothing is copied between device folders.
 - **Every device triaged afterwards, under the same case #, loads the pool automatically**, with no extra steps. The case setup screen shows: *"Case pool: 37 credentials from 2 devices (Item 1 laptop, Item 3 NAS)."*
 - **Manual entries go in too:** a PIN the suspect gave, a password on a sticky note on the monitor, a Wi-Fi password from the router label. Each is tagged with where it came from.
 - **Each credential carries its provenance:** found on which item, which file and record, and when. When a credential later unlocks something, the report notes **which credential unlocked what**, showing the chain "password from Item 1's Firefox → unlocked Item 2's sudo → memory captured."
@@ -291,9 +325,10 @@ Credentials found on one device often unlock the others at the same scene. So cr
 | **Apple ID / Google / Microsoft account names** | Phone and cloud account identities. Microsoft accounts may hold BitLocker recovery keys. |
 | **Phone PINs or patterns in notes/files** | Keyword hits on `pin`, `passcode`, `pattern`, 4–6 digit strings near those words |
 
-**Exports for other tools** (`cases/<case#>/credentials/`):
+**Exports for other tools** (in each device's own `credentials/` folder):
 - `credentials.csv`: the full plain-text table, with provenance
-- `wordlist.txt`: all passwords plus simple variants, for Hashcat/John/Passware/mobile tools
+- `wordlist.txt`: this device's passwords plus simple variants, for Hashcat/John/Passware/mobile tools
+- `case_wordlist.txt`: this device's passwords **plus the case pool** at the time of the scan (convenience copy, with each entry's source device listed in `credentials.csv`)
 - `pairing_records/`, `adb_keys/`, `ssh_keys/`: ready to hand to the mobile or lab examiner
 
 ## 9. Project VIC hash matching
@@ -350,20 +385,21 @@ Still a spike: **Fox-IT dissect** (leaning; AGPL is fine per D1) vs **dfVFS/liby
 ### 11.3 Output on the task force drive
 ```
 <destination>/cases/<case#>/
-  credentials/             ← CASE-LEVEL pool, shared by every device (§8.3)
-    credentials.csv  wordlist.txt  pairing_records/  adb_keys/  ssh_keys/
-<destination>/cases/<case#>/<item#>_<hostname>_<UTC>/
-  case_info.json
-  audit.log                ← basic, written at close
-  memory/                  ← streamed during step 3: image, hashes, kernel symbol material
-  volatile/                ← mandatory
-  access_assessment.json   ← mandatory
-  luks_headers/            ← mandatory (small)
-  collected/               ← selected items, paths preserved (tar or folder tree)
-  manifest.jsonl           ← every saved item: triage hash, save hash, original metadata
-  report/report.html       ← what was found + tagged/exported items + credentials
-  exports/                 ← CSV/XLSX, VICS JSON
-  SHA256SUMS               ← last thing written
+  <evidence#>_<device-description>_<UTC>/   ← ONE FOLDER PER DEVICE PER RUN (§4.1)
+    case_info.json           ← entered fields, detected identifiers, verification time
+    credentials/             ← this device's credentials: credentials.csv, wordlist.txt,
+                               case_wordlist.txt, pairing_records/, adb_keys/, ssh_keys/
+    audit.log                ← basic, written at close
+    memory/                  ← streamed during step 3: image, hashes, kernel symbol material
+    volatile/                ← mandatory
+    access_assessment.json   ← mandatory
+    luks_headers/            ← mandatory (small)
+    collected/               ← selected items, paths preserved (tar or folder tree)
+    manifest.jsonl           ← every saved item: triage hash, save hash, original metadata
+    report/report.html       ← what was found + tagged/exported items + credentials
+    exports/                 ← CSV/XLSX, VICS JSON
+    SHA256SUMS               ← last thing written
+  <evidence#>_<device-description>_<UTC>/   ← next device, same case: its own folder
 ```
 
 ### 11.4 Artifact definitions (KAPE-style YAML)
@@ -401,7 +437,7 @@ limitations: "Lists accounts that logged in on this client. Doesn't prove who wa
 
 ## 12. GUI
 
-1. **Case setup**: case details, then the destination drive (free-space check, filesystem check: warn on FAT32's 4 GB file limit).
+1. **Case setup** (§4.1): blank form every run, cross-check panel, destination drive (free-space check; warn on FAT32's 4 GB file limit), **must-check verification box**. START is disabled until it's complete.
 2. **Privilege** prompt (§4).
 3. **Memory**: progress bar with time remaining. Meanwhile the **instant snapshot** shows: encryption banner, disks, users, OS.
 4. **Dashboard, organized around the three questions:**
